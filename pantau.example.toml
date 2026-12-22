@@ -17,6 +17,19 @@ bind = "127.0.0.1:8080"
 assets_path = "assets.yaml"
 threat_intel_path = "threat_intel.txt"
 
+[responder]
+# Modes: "notify_only", "approval", "auto"
+mode = "approval"
+# Keep dry_run = true until you point mikrotik_url at a real RouterOS v7 device
+dry_run = true
+# mikrotik_url = "https://10.0.0.1"
+# mikrotik_user = "pantau-api"
+# mikrotik_pass = "change-me"
+address_list = "pantau-block"
+default_ttl_secs = 86400
+max_blocks_per_hour = 20
+extra_whitelist = []
+
 [telegram]
 # Can also be set via PANTAU_TELEGRAM_TOKEN and PANTAU_TELEGRAM_CHAT_ID
 enabled = false

@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pantau SOC Dashboard</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --panel: #1e293b;
+      --border: #334155;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --crit: #ef4444;
+      --high: #f97316;
+      --med: #eab308;
+      --low: #3b82f6;
+      --ok: #22c55e;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 20px;
+      line-height: 1.45;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 20px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 12px;
+    }
+    header h1 { font-size: 1.35rem; letter-spacing: 0.02em; }
+    header span { color: var(--muted); font-size: 0.85rem; }
+    button {
+      background: var(--panel);
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 6px 12px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 0.82rem;
+    }
+    button:hover { border-color: var(--accent); color: var(--accent); }
+    button.approve { background: #14532d; border-color: var(--ok); color: #dcfce7; }
+    button.reject { background: #7f1d1d; border-color: var(--crit); color: #fee2e2; }
+    .kpis {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 12px;
+      margin-bottom: 20px;
+    }
+    .kpi {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px;
+    }
+    .kpi .label { color: var(--muted); font-size: 0.78rem; text-transform: uppercase; }
+    .kpi .val { font-size: 1.6rem; font-weight: 700; margin-top: 4px; }
+    .tabs { display: flex; gap: 8px; margin-bottom: 14px; flex-wrap: wrap; }
+    .tabs button.active { background: var(--accent); color: #0f172a; border-color: var(--accent); font-weight: 600; }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px;
+      overflow-x: auto;
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; font-size: 0.75rem; text-transform: uppercase; }
+    .badge {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 4px;
+      font-size: 0.72rem;
+      font-weight: 700;
+      text-transform: uppercase;
+    }
+    .sev-critical { background: rgba(239,68,68,.2); color: #fca5a5; }
+    .sev-high { background: rgba(249,115,22,.2); color: #fdba74; }
+    .sev-medium { background: rgba(234,179,8,.2); color: #fde047; }
+    .sev-low { background: rgba(59,130,246,.2); color: #93c5fd; }
+    .search-bar { display: flex; gap: 8px; margin-bottom: 12px; }
+    input, select {
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-size: 0.85rem;
+    }
+    .empty { color: var(--muted); padding: 20px; text-align: center; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Pantau Mini SIEM</h1>
+      <span>Security Operations &amp; Active Response Console</span>
+    </div>
+    <button onclick="refreshAll()">Refresh</button>
+  </header>
+
+  <section class="kpis" id="kpis"></section>
+
+  <nav class="tabs">
+    <button class="active" data-tab="alerts" onclick="switchTab('alerts', this)">Alerts</button>
+    <button data-tab="actions" onclick="switchTab('actions', this)">Response Approvals</button>
+    <button data-tab="cases" onclick="switchTab('cases', this)">Cases &amp; SLA</button>
+    <button data-tab="events" onclick="switchTab('events', this)">Events</button>
+    <button data-tab="rules" onclick="switchTab('rules', this)">Rules</button>
+    <button data-tab="audit" onclick="switchTab('audit', this)">Audit Log</button>
+  </nav>
+
+  <section class="card" id="tab-alerts"></section>
+  <section class="card hidden" id="tab-actions"></section>
+  <section class="card hidden" id="tab-cases"></section>
+  <section class="card hidden" id="tab-events">
+    <div class="search-bar">
+      <input id="ev-q" placeholder="Filter text or IP..." />
+      <select id="ev-src">
+        <option value="">All sources</option>
+        <option value="linux">linux</option>
+        <option value="mikrotik">mikrotik</option>
+        <option value="cisco">cisco</option>
+        <option value="web">web</option>
+      </select>
+      <button onclick="loadEvents()">Search</button>
+    </div>
+    <div id="events-table"></div>
+  </section>
+  <section class="card hidden" id="tab-rules"></section>
+  <section class="card hidden" id="tab-audit"></section>
+
+  <script>
+    const esc = (s) => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+    const sevBadge = (s) => `<span class="badge sev-${esc(s)}">${esc(s)}</span>`;
+
+    function switchTab(name, btn) {
+      document.querySelectorAll('.tabs button').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      ['alerts','actions','cases','events','rules','audit'].forEach(t => {
+        document.getElementById('tab-' + t).classList.toggle('hidden', t !== name);
+      });
+    }
+
+    async function loadReport() {
+      const r = await (await fetch('/api/v1/report/summary')).json();
+      document.getElementById('kpis').innerHTML = [
+        ['Total Events', r.total_events],
+        ['Total Alerts', r.total_alerts],
+        ['Open Cases', r.open_cases],
+        ['SLA Overdue', r.overdue_sla_cases],
+        ['Pending Approvals', r.pending_actions],
+        ['Executed Blocks', r.executed_blocks],
+      ].map(([l, v]) => `<div class="kpi"><div class="label">${l}</div><div class="val">${v}</div></div>`).join('');
+    }
+
+    async function loadAlerts() {
+      const { alerts } = await (await fetch('/api/v1/alerts?limit=50')).json();
+      const el = document.getElementById('tab-alerts');
+      if (!alerts.length) { el.innerHTML = '<div class="empty">No alerts yet.</div>'; return; }
+      el.innerHTML = `<table><thead><tr><th>ID</th><th>Severity</th><th>Risk</th><th>Rule</th><th>Group</th><th>MITRE</th><th>Count</th><th>Action</th></tr></thead><tbody>` +
+        alerts.map(a => `<tr>
+          <td>#${a.id}</td>
+          <td>${sevBadge(a.severity)}</td>
+          <td>${a.risk_score}/100</td>
+          <td><b>${esc(a.rule_id)}</b> ${esc(a.rule_name)}</td>
+          <td><code>${esc(a.group_key)}</code></td>
+          <td>${esc(a.mitre)}</td>
+          <td>${a.event_count}</td>
+          <td><button onclick="openCaseFromAlert(${a.id}, '${esc(a.rule_id)}: ${esc(a.rule_name)}', '${esc(a.severity)}')">Create Case</button></td>
+        </tr>`).join('') + `</tbody></table>`;
+    }
+
+    async function openCaseFromAlert(alertId, title, severity) {
+      await fetch('/api/v1/cases', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title, severity, alert_id: alertId })
+      });
+      refreshAll();
+    }
+
+    async function loadActions() {
+      const { actions } = await (await fetch('/api/v1/actions?limit=50')).json();
+      const el = document.getElementById('tab-actions');
+      if (!actions.length) { el.innerHTML = '<div class="empty">No active response actions queued.</div>'; return; }
+      el.innerHTML = `<table><thead><tr><th>ID</th><th>Target IP</th><th>Device</th><th>TTL</th><th>Status</th><th>Reason</th><th>Decision</th></tr></thead><tbody>` +
+        actions.map(a => `<tr>
+          <td>#${a.id}</td>
+          <td><code>${esc(a.target_ip)}</code></td>
+          <td>${esc(a.target_device)}</td>
+          <td>${Math.round(a.ttl_secs / 3600)}h</td>
+          <td><b>${esc(a.status)}</b></td>
+          <td>${esc(a.reason)}</td>
+          <td>${a.status === 'pending_approval'
+            ? `<button class="approve" onclick="decideAction(${a.id}, 'approve')">Approve</button> <button class="reject" onclick="decideAction(${a.id}, 'reject')">Reject</button>`
+            : esc(a.decided_by || '-')}</td>
+        </tr>`).join('') + `</tbody></table>`;
+    }
+
+    async function decideAction(id, verb) {
+      await fetch(`/api/v1/actions/${id}/${verb}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ actor: 'dashboard-operator' })
+      });
+      refreshAll();
+    }
+
+    async function loadCases() {
+      const { cases } = await (await fetch('/api/v1/cases?limit=50')).json();
+      const el = document.getElementById('tab-cases');
+      if (!cases.length) { el.innerHTML = '<div class="empty">No cases created yet.</div>'; return; }
+      el.innerHTML = `<table><thead><tr><th>ID</th><th>Severity</th><th>Title</th><th>Status</th><th>SLA Ack Due</th><th>Update</th></tr></thead><tbody>` +
+        cases.map(c => `<tr>
+          <td>#${c.id}</td>
+          <td>${sevBadge(c.severity)}</td>
+          <td>${esc(c.title)}</td>
+          <td><b>${esc(c.status)}</b></td>
+          <td>${esc(c.sla_ack_due)}</td>
+          <td>
+            <select onchange="updateCaseStatus(${c.id}, this.value)">
+              ${['new','triaged','in_progress','contained','resolved','closed','false_positive']
+                .map(s => `<option value="${s}" ${c.status === s ? 'selected' : ''}>${s}</option>`).join('')}
+            </select>
+          </td>
+        </tr>`).join('') + `</tbody></table>`;
+    }
+
+    async function updateCaseStatus(id, status) {
+      await fetch(`/api/v1/cases/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status })
+      });
+      refreshAll();
+    }
+
+    async function loadEvents() {
+      const q = document.getElementById('ev-q').value.trim();
+      const src = document.getElementById('ev-src').value;
+      const params = new URLSearchParams({ limit: '50' });
+      if (q) params.set('contains', q);
+      if (src) params.set('source', src);
+      const { events } = await (await fetch('/api/v1/events?' + params)).json();
+      const el = document.getElementById('events-table');
+      if (!events.length) { el.innerHTML = '<div class="empty">No matching events.</div>'; return; }
+      el.innerHTML = `<table><thead><tr><th>ID</th><th>Timestamp</th><th>Source</th><th>Category</th><th>Src IP</th><th>Message</th></tr></thead><tbody>` +
+        events.map(e => `<tr>
+          <td>#${e.id}</td>
+          <td>${esc(e.timestamp)}</td>
+          <td>${esc(e.source_type)}</td>
+          <td>${esc(e.category)}</td>
+          <td><code>${esc(e.src_ip || '-')}</code></td>
+          <td>${esc(e.message)}</td>
+        </tr>`).join('') + `</tbody></table>`;
+    }
+
+    async function loadRules() {
+      const { rules } = await (await fetch('/api/v1/rules')).json();
+      document.getElementById('tab-rules').innerHTML = `<table><thead><tr><th>ID</th><th>Severity</th><th>Type</th><th>MITRE</th><th>Name</th></tr></thead><tbody>` +
+        rules.map(r => `<tr>
+          <td><b>${esc(r.id)}</b></td>
+          <td>${sevBadge(r.severity)}</td>
+          <td>${esc(r.rule_type)}</td>
+          <td>${esc(r.mitre.join(', '))}</td>
+          <td>${esc(r.name)}</td>
+        </tr>`).join('') + `</tbody></table>`;
+    }
+
+    async function loadAudit() {
+      const { audit } = await (await fetch('/api/v1/audit?limit=50')).json();
+      const el = document.getElementById('tab-audit');
+      if (!audit.length) { el.innerHTML = '<div class="empty">No audit records yet.</div>'; return; }
+      el.innerHTML = `<table><thead><tr><th>ID</th><th>Time</th><th>Actor</th><th>Action</th><th>Target</th><th>Details</th></tr></thead><tbody>` +
+        audit.map(a => `<tr>
+          <td>#${a.id}</td>
+          <td>${esc(a.created_at)}</td>
+          <td>${esc(a.actor)}</td>
+          <td><code>${esc(a.action)}</code></td>
+          <td>${esc(a.target)}</td>
+          <td>${esc(a.details)}</td>
+        </tr>`).join('') + `</tbody></table>`;
+    }
+
+    async function refreshAll() {
+      await Promise.all([loadReport(), loadAlerts(), loadActions(), loadCases(), loadEvents(), loadRules(), loadAudit()]);
+    }
+    refreshAll();
+  </script>
+</body>
+</html>

@@ -18,6 +18,7 @@ pantau-detect = { path = "crates/pantau-detect" }
 pantau-store = { path = "crates/pantau-store" }
 pantau-collector = { path = "crates/pantau-collector" }
 pantau-alert = { path = "crates/pantau-alert" }
+pantau-respond = { path = "crates/pantau-respond" }
 pantau-api = { path = "crates/pantau-api" }
 
 anyhow = "1"

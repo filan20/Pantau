@@ -23,6 +23,7 @@ pantau-core.workspace = true
 pantau-detect.workspace = true
 pantau-enrich.workspace = true
 pantau-parser.workspace = true
+pantau-respond.workspace = true
 pantau-store.workspace = true
 serde.workspace = true
 tokio.workspace = true

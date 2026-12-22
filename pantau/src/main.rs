@@ -2,6 +2,7 @@ mod config;
 
 use std::fs::File;
 use std::io::{BufRead, BufReader};
+use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,7 +16,8 @@ use pantau_api::ApiState;
 use pantau_core::{Alert, RawLog, Severity};
 use pantau_detect::{Engine, load_rules_dir};
 use pantau_enrich::Enricher;
-use pantau_store::{EventQuery, Store};
+use pantau_respond::{BlockOutcome, Responder, ResponseMode};
+use pantau_store::{CreateAction, CreateCase, EventQuery, Store};
 use tokio::sync::mpsc;
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
@@ -53,9 +55,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Start syslog collectors, REST API and real-time detection pipeline.
+    /// Start syslog collectors, REST API, SOC dashboard and real-time detection pipeline.
     Run,
-    /// Replay a log file through the parser, enrichment, storage and detection engine.
+    /// Replay a log file through parser, enrichment, storage, detection and response queuing.
     Replay {
         /// Path to a raw log file (one event per line).
         file: PathBuf,
@@ -83,6 +85,41 @@ enum Command {
         #[arg(short, long, default_value_t = 30)]
         limit: i64,
     },
+    /// List incident cases and SLA deadlines.
+    Cases {
+        #[arg(long)]
+        status: Option<String>,
+        #[arg(short, long, default_value_t = 30)]
+        limit: i64,
+    },
+    /// List queued and executed active response actions.
+    Actions {
+        #[arg(long)]
+        status: Option<String>,
+        #[arg(short, long, default_value_t = 30)]
+        limit: i64,
+    },
+    /// Approve and execute a pending active response action.
+    Approve {
+        id: i64,
+        #[arg(long, default_value = "cli-operator")]
+        actor: String,
+    },
+    /// Reject a pending active response action.
+    Reject {
+        id: i64,
+        #[arg(long, default_value = "cli-operator")]
+        actor: String,
+        #[arg(long, default_value = "rejected via CLI")]
+        reason: String,
+    },
+    /// Show recent audit log entries.
+    Audit {
+        #[arg(short, long, default_value_t = 30)]
+        limit: i64,
+    },
+    /// Print executive security summary report.
+    Report,
     /// Validate and display loaded YAML detection rules.
     Rules,
     /// Show event and alert counts in storage.
@@ -174,6 +211,110 @@ async fn main() -> Result<()> {
             }
             Ok(())
         }
+        Command::Cases { status, limit } => {
+            let store = Store::open(&cfg.storage.sqlite_path).await?;
+            let cases = store.list_cases(status.as_deref(), limit).await?;
+            if cases.is_empty() {
+                println!("No cases found.");
+                return Ok(());
+            }
+            for c in cases {
+                println!(
+                    "#{} | [{:<8}] {:<14} | ack_due={} | {}",
+                    c.id,
+                    c.severity.to_uppercase(),
+                    c.status,
+                    c.sla_ack_due,
+                    c.title
+                );
+            }
+            Ok(())
+        }
+        Command::Actions { status, limit } => {
+            let store = Store::open(&cfg.storage.sqlite_path).await?;
+            let actions = store.list_actions(status.as_deref(), limit).await?;
+            if actions.is_empty() {
+                println!("No response actions found.");
+                return Ok(());
+            }
+            for a in actions {
+                println!(
+                    "#{} | {:<20} | ip={:<15} | device={} | ttl={}s | {}",
+                    a.id, a.status, a.target_ip, a.target_device, a.ttl_secs, a.reason
+                );
+            }
+            Ok(())
+        }
+        Command::Approve { id, actor } => {
+            let store = Store::open(&cfg.storage.sqlite_path).await?;
+            let responder = Responder::new(cfg.responder_config())?;
+            let Some(action) = store.get_action(id).await? else {
+                anyhow::bail!("action #{id} not found");
+            };
+            if action.status != "pending_approval" {
+                anyhow::bail!("action #{id} is already `{}`", action.status);
+            }
+            let ip: IpAddr = action.target_ip.parse()?;
+            let comment = format!("pantau action#{id} approved by {actor}");
+            let (new_status, detail) = match responder
+                .block_ip(ip, action.ttl_secs.max(60) as u64, &comment)
+                .await
+            {
+                Ok(BlockOutcome::Executed { detail, .. }) => ("executed", detail),
+                Ok(BlockOutcome::BlockedByGuardrail { reason }) => ("blocked_by_guardrail", reason),
+                Err(err) => ("failed", err.to_string()),
+            };
+            store
+                .update_action_status(id, new_status, &detail, &actor)
+                .await?;
+            println!("Action #{id} -> {new_status}: {detail}");
+            Ok(())
+        }
+        Command::Reject { id, actor, reason } => {
+            let store = Store::open(&cfg.storage.sqlite_path).await?;
+            let Some(action) = store.get_action(id).await? else {
+                anyhow::bail!("action #{id} not found");
+            };
+            if action.status != "pending_approval" {
+                anyhow::bail!("action #{id} is already `{}`", action.status);
+            }
+            store
+                .update_action_status(id, "rejected", &reason, &actor)
+                .await?;
+            println!("Action #{id} -> rejected by {actor}: {reason}");
+            Ok(())
+        }
+        Command::Audit { limit } => {
+            let store = Store::open(&cfg.storage.sqlite_path).await?;
+            let entries = store.list_audit(limit).await?;
+            if entries.is_empty() {
+                println!("No audit entries found.");
+                return Ok(());
+            }
+            for e in entries {
+                println!(
+                    "#{} | {} | {:<14} | {:<18} | {} | {}",
+                    e.id, e.created_at, e.actor, e.action, e.target, e.details
+                );
+            }
+            Ok(())
+        }
+        Command::Report => {
+            let store = Store::open(&cfg.storage.sqlite_path).await?;
+            let rep = store.executive_report().await?;
+            println!("Pantau Executive Report ({})", rep.generated_at);
+            println!("------------------------------------------------");
+            println!("Total Events       : {}", rep.total_events);
+            println!("Total Alerts       : {}", rep.total_alerts);
+            for (sev, cnt) in &rep.alerts_by_severity {
+                println!("  - {:<14} : {}", sev, cnt);
+            }
+            println!("Open Cases         : {}", rep.open_cases);
+            println!("SLA Overdue Cases  : {}", rep.overdue_sla_cases);
+            println!("Pending Approvals  : {}", rep.pending_actions);
+            println!("Executed Blocks    : {}", rep.executed_blocks);
+            Ok(())
+        }
         Command::Rules => {
             let specs = load_rules_dir(&cfg.rules_dir)?;
             let engine = Engine::new(specs)?;
@@ -215,11 +356,13 @@ async fn cmd_run(cfg: Config) -> Result<()> {
     )?;
     let store = Store::open(&cfg.storage.sqlite_path).await?;
     let notifier = Notifier::new(cfg.telegram_config());
+    let responder = Arc::new(Responder::new(cfg.responder_config())?);
 
     info!(
         rules = engine.rule_count(),
         assets = enricher.asset_count(),
         threats = enricher.threat_count(),
+        response_mode = ?responder.mode(),
         db = %cfg.storage.sqlite_path.display(),
         telegram = cfg.telegram_config().is_some(),
         "pantau starting"
@@ -249,6 +392,7 @@ async fn cmd_run(cfg: Config) -> Result<()> {
         let api_state = ApiState {
             store: store.clone(),
             rules: Arc::new(engine.rule_summaries()),
+            responder: responder.clone(),
             ingest_tx: tx.clone(),
         };
         tokio::spawn(async move {
@@ -261,6 +405,7 @@ async fn cmd_run(cfg: Config) -> Result<()> {
     drop(tx);
 
     let mut heartbeat_tick = tokio::time::interval(Duration::from_secs(30));
+    let mut sla_tick = tokio::time::interval(Duration::from_secs(60));
 
     loop {
         tokio::select! {
@@ -270,13 +415,20 @@ async fn cmd_run(cfg: Config) -> Result<()> {
             }
             _ = heartbeat_tick.tick() => {
                 let alerts = engine.check_heartbeats(Utc::now());
-                dispatch_alerts(&alerts, &store, &notifier, true).await;
+                dispatch_alerts(&alerts, &store, &notifier, &responder, true).await;
+            }
+            _ = sla_tick.tick() => {
+                if let Ok(overdue) = store.overdue_cases(Utc::now()).await {
+                    for c in overdue {
+                        warn!(case_id = c.id, severity = %c.severity, ack_due = %c.sla_ack_due, "SLA acknowledge deadline breached");
+                    }
+                }
             }
             maybe_raw = rx.recv() => {
                 let Some(raw) = maybe_raw else {
                     break;
                 };
-                process_log(&raw, &enricher, &store, &mut engine, &notifier, true).await;
+                process_log(&raw, &enricher, &store, &mut engine, &notifier, &responder, true).await;
             }
         }
     }
@@ -297,6 +449,7 @@ async fn cmd_replay(cfg: Config, file: PathBuf, no_notify: bool) -> Result<()> {
     } else {
         Notifier::new(cfg.telegram_config())
     };
+    let responder = Arc::new(Responder::new(cfg.responder_config())?);
 
     let f = File::open(&file).with_context(|| format!("failed to open {}", file.display()))?;
     let reader = BufReader::new(f);
@@ -312,7 +465,16 @@ async fn cmd_replay(cfg: Config, file: PathBuf, no_notify: bool) -> Result<()> {
         }
         total_lines += 1;
         let raw = RawLog::new(None, trimmed);
-        total_alerts += process_log(&raw, &enricher, &store, &mut engine, &notifier, !no_notify).await;
+        total_alerts += process_log(
+            &raw,
+            &enricher,
+            &store,
+            &mut engine,
+            &notifier,
+            &responder,
+            !no_notify,
+        )
+        .await;
     }
 
     println!(
@@ -330,6 +492,7 @@ async fn process_log(
     store: &Store,
     engine: &mut Engine,
     notifier: &Notifier,
+    responder: &Responder,
     send_external: bool,
 ) -> usize {
     let mut event = pantau_parser::parse(raw);
@@ -340,7 +503,7 @@ async fn process_log(
     }
 
     let alerts = engine.evaluate(&event);
-    dispatch_alerts(&alerts, store, notifier, send_external).await;
+    dispatch_alerts(&alerts, store, notifier, responder, send_external).await;
     alerts.len()
 }
 
@@ -348,13 +511,97 @@ async fn dispatch_alerts(
     alerts: &[Alert],
     store: &Store,
     notifier: &Notifier,
+    responder: &Responder,
     send_external: bool,
 ) {
     for alert in alerts {
         println!("{}", Notifier::format_console(alert));
-        if let Err(err) = store.insert_alert(alert).await {
-            warn!(rule_id = %alert.rule_id, %err, "failed to store alert");
+        let alert_id = match store.insert_alert(alert).await {
+            Ok(id) => Some(id),
+            Err(err) => {
+                warn!(rule_id = %alert.rule_id, %err, "failed to store alert");
+                None
+            }
+        };
+
+        // Automatically open a tracked incident case for Critical alerts.
+        let mut case_id = None;
+        if alert.severity == Severity::Critical {
+            let req = CreateCase {
+                title: format!("{}: {} ({})", alert.rule_id, alert.rule_name, alert.group_key()),
+                severity: alert.severity,
+                alert_id,
+                src_ip: alert.group.get("src.ip").cloned(),
+                host_name: alert.group.get("host.name").cloned(),
+                assignee: None,
+                notes: Some(alert.summary.clone()),
+                pdp_required: false,
+            };
+            if let Ok(created) = store.create_case(&req, "pantau-auto").await {
+                case_id = Some(created.id);
+            }
         }
+
+        // Queue or execute active IP block for High/Critical alerts with a non-whitelisted src.ip.
+        if alert.severity >= Severity::High
+            && responder.mode() != ResponseMode::NotifyOnly
+            && let Some(raw_ip) = alert.group.get("src.ip")
+            && let Ok(ip) = raw_ip.parse::<IpAddr>()
+            && !responder.is_whitelisted(ip)
+        {
+            let ttl = responder.default_ttl_secs();
+            let device = responder.target_label();
+            match responder.mode() {
+                ResponseMode::Approval => {
+                    let _ = store
+                        .create_action(&CreateAction {
+                            alert_id,
+                            case_id,
+                            target_ip: ip.to_string(),
+                            action: "block_ip".to_string(),
+                            target_device: device,
+                            ttl_secs: ttl as i64,
+                            status: "pending_approval".to_string(),
+                            reason: format!("triggered by {} (risk={})", alert.rule_id, alert.risk_score),
+                        })
+                        .await;
+                }
+                ResponseMode::Auto => {
+                    let comment = format!("pantau auto {} risk={}", alert.rule_id, alert.risk_score);
+                    let (status, detail) = match responder.block_ip(ip, ttl, &comment).await {
+                        Ok(BlockOutcome::Executed { detail, .. }) => ("executed", detail),
+                        Ok(BlockOutcome::BlockedByGuardrail { reason }) => {
+                            ("blocked_by_guardrail", reason)
+                        }
+                        Err(err) => ("failed", err.to_string()),
+                    };
+                    if let Ok(action_id) = store
+                        .create_action(&CreateAction {
+                            alert_id,
+                            case_id,
+                            target_ip: ip.to_string(),
+                            action: "block_ip".to_string(),
+                            target_device: device,
+                            ttl_secs: ttl as i64,
+                            status: status.to_string(),
+                            reason: detail.clone(),
+                        })
+                        .await
+                    {
+                        let _ = store
+                            .log_audit(
+                                "pantau-auto",
+                                &format!("action.{status}"),
+                                &format!("action#{action_id}"),
+                                &detail,
+                            )
+                            .await;
+                    }
+                }
+                ResponseMode::NotifyOnly => {}
+            }
+        }
+
         if send_external {
             notifier.notify(alert).await;
         }

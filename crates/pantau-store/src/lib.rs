@@ -1,7 +1,14 @@
-//! SQLite-backed hot storage for normalized events and triggered alerts.
+//! SQLite-backed hot storage for normalized events, alerts, cases, response actions and audit logs.
+
+mod ops;
 
 use std::path::Path;
 use std::str::FromStr;
+
+pub use ops::{
+    AuditEntry, CreateAction, CreateCase, ExecutiveReport, StoredAction, StoredCase, UpdateCase,
+    VALID_CASE_STATUSES, sla_deadlines,
+};
 
 use pantau_core::{Alert, Event, Severity};
 use serde::Serialize;
@@ -152,6 +159,52 @@ impl Store {
             );
             CREATE INDEX IF NOT EXISTS idx_alerts_created ON alerts(created_at DESC);
             CREATE INDEX IF NOT EXISTS idx_alerts_severity ON alerts(severity);
+
+            CREATE TABLE IF NOT EXISTS cases (
+                id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                title           TEXT NOT NULL,
+                severity        TEXT NOT NULL,
+                status          TEXT NOT NULL,
+                assignee        TEXT,
+                alert_id        INTEGER,
+                src_ip          TEXT,
+                host_name       TEXT,
+                sla_ack_due     TEXT NOT NULL,
+                sla_contain_due TEXT NOT NULL,
+                acknowledged_at TEXT,
+                contained_at    TEXT,
+                resolved_at     TEXT,
+                notes           TEXT,
+                pdp_required    INTEGER NOT NULL DEFAULT 0,
+                created_at      TEXT NOT NULL,
+                updated_at      TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_cases_status ON cases(status);
+
+            CREATE TABLE IF NOT EXISTS response_actions (
+                id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                alert_id      INTEGER,
+                case_id       INTEGER,
+                target_ip     TEXT NOT NULL,
+                action        TEXT NOT NULL,
+                target_device TEXT NOT NULL,
+                ttl_secs      INTEGER NOT NULL,
+                status        TEXT NOT NULL,
+                reason        TEXT NOT NULL,
+                decided_by    TEXT,
+                created_at    TEXT NOT NULL,
+                decided_at    TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_actions_status ON response_actions(status);
+
+            CREATE TABLE IF NOT EXISTS audit_logs (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at TEXT NOT NULL,
+                actor      TEXT NOT NULL,
+                action     TEXT NOT NULL,
+                target     TEXT NOT NULL,
+                details    TEXT NOT NULL
+            );
             "#,
         )
         .execute(&self.pool)
@@ -342,5 +395,47 @@ mod tests {
             .unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].source_type, "linux");
+    }
+
+    #[tokio::test]
+    async fn case_lifecycle_and_audit_log() {
+        let store = Store::open_in_memory().await.unwrap();
+        let created = store
+            .create_case(
+                &CreateCase {
+                    title: "SSH compromise on app-srv-01".to_string(),
+                    severity: Severity::Critical,
+                    alert_id: Some(1),
+                    src_ip: Some("203.0.113.45".to_string()),
+                    host_name: Some("app-srv-01".to_string()),
+                    assignee: Some("analyst-l1".to_string()),
+                    notes: None,
+                    pdp_required: true,
+                },
+                "analyst-l1",
+            )
+            .await
+            .unwrap();
+        assert_eq!(created.status, "new");
+        assert!(created.acknowledged_at.is_none());
+
+        let updated = store
+            .update_case(
+                created.id,
+                &UpdateCase {
+                    status: Some("contained".to_string()),
+                    ..Default::default()
+                },
+                "engineer-l2",
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(updated.status, "contained");
+        assert!(updated.acknowledged_at.is_some());
+        assert!(updated.contained_at.is_some());
+
+        let audit = store.list_audit(10).await.unwrap();
+        assert_eq!(audit.len(), 2);
     }
 }

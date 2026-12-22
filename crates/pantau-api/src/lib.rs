@@ -1,21 +1,24 @@
-//! Axum REST API for querying events, alerts, rules, stats and HTTP log ingestion.
+//! Axum REST API, active response approval endpoints and embedded SOC dashboard.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
-use axum::extract::{Query, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Json};
-use axum::routing::{get, post};
+use axum::response::{Html, IntoResponse, Json};
+use axum::routing::{get, patch, post};
 use axum::Router;
 use pantau_core::{RawLog, Severity};
 use pantau_detect::RuleSummary;
-use pantau_store::{EventQuery, Store};
+use pantau_respond::{BlockOutcome, Responder};
+use pantau_store::{CreateCase, EventQuery, Store, UpdateCase, VALID_CASE_STATUSES};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tracing::info;
+
+const DASHBOARD_HTML: &str = include_str!("dashboard.html");
 
 #[derive(Debug, Error)]
 pub enum ApiError {
@@ -33,6 +36,7 @@ pub enum ApiError {
 pub struct ApiState {
     pub store: Store,
     pub rules: Arc<Vec<RuleSummary>>,
+    pub responder: Arc<Responder>,
     pub ingest_tx: mpsc::Sender<RawLog>,
 }
 
@@ -52,6 +56,17 @@ struct AlertsParams {
 }
 
 #[derive(Deserialize)]
+struct StatusLimitParams {
+    status: Option<String>,
+    limit: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct LimitParams {
+    limit: Option<i64>,
+}
+
+#[derive(Deserialize)]
 struct IngestRequest {
     log: Option<String>,
     #[serde(default)]
@@ -65,14 +80,28 @@ struct IngestResponse {
     dropped: usize,
 }
 
+#[derive(Deserialize, Default)]
+struct DecisionRequest {
+    actor: Option<String>,
+    reason: Option<String>,
+}
+
 pub fn build_router(state: ApiState) -> Router {
     Router::new()
+        .route("/", get(dashboard))
         .route("/health", get(health))
         .route("/api/v1/stats", get(get_stats))
         .route("/api/v1/events", get(get_events))
         .route("/api/v1/alerts", get(get_alerts))
         .route("/api/v1/rules", get(get_rules))
         .route("/api/v1/ingest", post(post_ingest))
+        .route("/api/v1/cases", get(get_cases).post(post_case))
+        .route("/api/v1/cases/{id}", patch(patch_case))
+        .route("/api/v1/actions", get(get_actions))
+        .route("/api/v1/actions/{id}/approve", post(approve_action))
+        .route("/api/v1/actions/{id}/reject", post(reject_action))
+        .route("/api/v1/audit", get(get_audit))
+        .route("/api/v1/report/summary", get(get_report))
         .with_state(state)
 }
 
@@ -81,9 +110,13 @@ pub async fn serve(addr: SocketAddr, state: ApiState) -> Result<(), ApiError> {
         addr,
         source,
     })?;
-    info!(%addr, "REST API listening");
+    info!(%addr, "REST API and SOC dashboard listening");
     axum::serve(listener, build_router(state)).await?;
     Ok(())
+}
+
+async fn dashboard() -> Html<&'static str> {
+    Html(DASHBOARD_HTML)
 }
 
 async fn health() -> impl IntoResponse {
@@ -93,11 +126,7 @@ async fn health() -> impl IntoResponse {
 async fn get_stats(State(state): State<ApiState>) -> impl IntoResponse {
     match state.store.stats().await {
         Ok(stats) => (StatusCode::OK, Json(serde_json::json!(stats))).into_response(),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => server_error(err),
     }
 }
 
@@ -114,11 +143,7 @@ async fn get_events(
     };
     match state.store.search_events(&query).await {
         Ok(events) => (StatusCode::OK, Json(serde_json::json!({ "events": events }))).into_response(),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => server_error(err),
     }
 }
 
@@ -146,11 +171,7 @@ async fn get_alerts(
         .await
     {
         Ok(alerts) => (StatusCode::OK, Json(serde_json::json!({ "alerts": alerts }))).into_response(),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => server_error(err),
     }
 }
 
@@ -189,4 +210,217 @@ async fn post_ingest(
         StatusCode::ACCEPTED
     };
     (status, Json(IngestResponse { accepted, dropped }))
+}
+
+async fn get_cases(
+    State(state): State<ApiState>,
+    Query(params): Query<StatusLimitParams>,
+) -> impl IntoResponse {
+    match state
+        .store
+        .list_cases(params.status.as_deref(), params.limit.unwrap_or(50))
+        .await
+    {
+        Ok(cases) => (StatusCode::OK, Json(serde_json::json!({ "cases": cases }))).into_response(),
+        Err(err) => server_error(err),
+    }
+}
+
+async fn post_case(
+    State(state): State<ApiState>,
+    Json(body): Json<CreateCase>,
+) -> impl IntoResponse {
+    let actor = body.assignee.as_deref().unwrap_or("soc-api");
+    match state.store.create_case(&body, actor).await {
+        Ok(case) => (StatusCode::CREATED, Json(serde_json::json!({ "case": case }))).into_response(),
+        Err(err) => server_error(err),
+    }
+}
+
+async fn patch_case(
+    State(state): State<ApiState>,
+    Path(id): Path<i64>,
+    Json(body): Json<UpdateCase>,
+) -> impl IntoResponse {
+    if let Some(st) = &body.status {
+        let lower = st.to_ascii_lowercase();
+        if !VALID_CASE_STATUSES.contains(&lower.as_str()) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": format!("invalid case status `{st}`") })),
+            )
+                .into_response();
+        }
+    }
+
+    let actor = body.assignee.as_deref().unwrap_or("soc-api");
+    match state.store.update_case(id, &body, actor).await {
+        Ok(Some(case)) => (StatusCode::OK, Json(serde_json::json!({ "case": case }))).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "case not found" })),
+        )
+            .into_response(),
+        Err(err) => server_error(err),
+    }
+}
+
+async fn get_actions(
+    State(state): State<ApiState>,
+    Query(params): Query<StatusLimitParams>,
+) -> impl IntoResponse {
+    match state
+        .store
+        .list_actions(params.status.as_deref(), params.limit.unwrap_or(50))
+        .await
+    {
+        Ok(actions) => {
+            (StatusCode::OK, Json(serde_json::json!({ "actions": actions }))).into_response()
+        }
+        Err(err) => server_error(err),
+    }
+}
+
+async fn approve_action(
+    State(state): State<ApiState>,
+    Path(id): Path<i64>,
+    body: Option<Json<DecisionRequest>>,
+) -> impl IntoResponse {
+    let decision = body.map(|Json(d)| d).unwrap_or_default();
+    let actor = decision.actor.as_deref().unwrap_or("engineer-l2");
+
+    let action = match state.store.get_action(id).await {
+        Ok(Some(a)) => a,
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({ "error": "action not found" })),
+            )
+                .into_response();
+        }
+        Err(err) => return server_error(err),
+    };
+
+    if action.status != "pending_approval" {
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": format!("action already `{}`", action.status) })),
+        )
+            .into_response();
+    }
+
+    let Ok(ip) = action.target_ip.parse::<IpAddr>() else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "invalid target_ip on action" })),
+        )
+            .into_response();
+    };
+
+    let comment = format!("pantau action#{id} approved by {actor}");
+    let (new_status, detail) = match state
+        .responder
+        .block_ip(ip, action.ttl_secs.max(60) as u64, &comment)
+        .await
+    {
+        Ok(BlockOutcome::Executed { detail, .. }) => ("executed", detail),
+        Ok(BlockOutcome::BlockedByGuardrail { reason }) => ("blocked_by_guardrail", reason),
+        Err(err) => ("failed", err.to_string()),
+    };
+
+    if let Err(err) = state
+        .store
+        .update_action_status(id, new_status, &detail, actor)
+        .await
+    {
+        return server_error(err);
+    }
+
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "id": id,
+            "status": new_status,
+            "detail": detail,
+            "decided_by": actor
+        })),
+    )
+        .into_response()
+}
+
+async fn reject_action(
+    State(state): State<ApiState>,
+    Path(id): Path<i64>,
+    body: Option<Json<DecisionRequest>>,
+) -> impl IntoResponse {
+    let decision = body.map(|Json(d)| d).unwrap_or_default();
+    let actor = decision.actor.as_deref().unwrap_or("engineer-l2");
+    let reason = decision
+        .reason
+        .as_deref()
+        .unwrap_or("rejected by operator");
+
+    let action = match state.store.get_action(id).await {
+        Ok(Some(a)) => a,
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({ "error": "action not found" })),
+            )
+                .into_response();
+        }
+        Err(err) => return server_error(err),
+    };
+
+    if action.status != "pending_approval" {
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": format!("action already `{}`", action.status) })),
+        )
+            .into_response();
+    }
+
+    if let Err(err) = state
+        .store
+        .update_action_status(id, "rejected", reason, actor)
+        .await
+    {
+        return server_error(err);
+    }
+
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "id": id,
+            "status": "rejected",
+            "reason": reason,
+            "decided_by": actor
+        })),
+    )
+        .into_response()
+}
+
+async fn get_audit(
+    State(state): State<ApiState>,
+    Query(params): Query<LimitParams>,
+) -> impl IntoResponse {
+    match state.store.list_audit(params.limit.unwrap_or(50)).await {
+        Ok(entries) => (StatusCode::OK, Json(serde_json::json!({ "audit": entries }))).into_response(),
+        Err(err) => server_error(err),
+    }
+}
+
+async fn get_report(State(state): State<ApiState>) -> impl IntoResponse {
+    match state.store.executive_report().await {
+        Ok(report) => (StatusCode::OK, Json(serde_json::json!(report))).into_response(),
+        Err(err) => server_error(err),
+    }
+}
+
+fn server_error(err: impl std::fmt::Display) -> axum::response::Response {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(serde_json::json!({ "error": err.to_string() })),
+    )
+        .into_response()
 }

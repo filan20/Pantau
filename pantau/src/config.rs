@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use pantau_alert::TelegramConfig;
 use pantau_core::Severity;
+use pantau_respond::{ResponderConfig, ResponseMode};
 use serde::Deserialize;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -14,6 +15,7 @@ pub struct Config {
     pub collector: CollectorConfig,
     pub api: ApiConfig,
     pub enrichment: EnrichmentConfig,
+    pub responder: ResponderSection,
     pub rules_dir: PathBuf,
     pub telegram: TelegramSection,
 }
@@ -47,6 +49,20 @@ pub struct EnrichmentConfig {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
+pub struct ResponderSection {
+    pub mode: ResponseMode,
+    pub dry_run: bool,
+    pub mikrotik_url: Option<String>,
+    pub mikrotik_user: Option<String>,
+    pub mikrotik_pass: Option<String>,
+    pub address_list: String,
+    pub default_ttl_secs: u64,
+    pub max_blocks_per_hour: usize,
+    pub extra_whitelist: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
 pub struct TelegramSection {
     pub enabled: bool,
     pub bot_token: Option<String>,
@@ -61,6 +77,7 @@ impl Default for Config {
             collector: CollectorConfig::default(),
             api: ApiConfig::default(),
             enrichment: EnrichmentConfig::default(),
+            responder: ResponderSection::default(),
             rules_dir: PathBuf::from("rules"),
             telegram: TelegramSection::default(),
         }
@@ -98,6 +115,23 @@ impl Default for EnrichmentConfig {
         Self {
             assets_path: Some(PathBuf::from("assets.yaml")),
             threat_intel_path: Some(PathBuf::from("threat_intel.txt")),
+        }
+    }
+}
+
+impl Default for ResponderSection {
+    fn default() -> Self {
+        let d = ResponderConfig::default();
+        Self {
+            mode: d.mode,
+            dry_run: d.dry_run,
+            mikrotik_url: d.mikrotik_url,
+            mikrotik_user: d.mikrotik_user,
+            mikrotik_pass: d.mikrotik_pass,
+            address_list: d.address_list,
+            default_ttl_secs: d.default_ttl_secs,
+            max_blocks_per_hour: d.max_blocks_per_hour,
+            extra_whitelist: d.extra_whitelist,
         }
     }
 }
@@ -162,5 +196,19 @@ impl Config {
             chat_id: chat_id.to_string(),
             min_severity: self.telegram.min_severity,
         })
+    }
+
+    pub fn responder_config(&self) -> ResponderConfig {
+        ResponderConfig {
+            mode: self.responder.mode,
+            dry_run: self.responder.dry_run,
+            mikrotik_url: self.responder.mikrotik_url.clone(),
+            mikrotik_user: self.responder.mikrotik_user.clone(),
+            mikrotik_pass: self.responder.mikrotik_pass.clone(),
+            address_list: self.responder.address_list.clone(),
+            default_ttl_secs: self.responder.default_ttl_secs,
+            max_blocks_per_hour: self.responder.max_blocks_per_hour,
+            extra_whitelist: self.responder.extra_whitelist.clone(),
+        }
     }
 }
