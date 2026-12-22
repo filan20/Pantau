@@ -36,6 +36,20 @@ flowchart LR
 - **Tamper-Evident Evidence Archive:** Appends every raw log line to a SHA-256 hash-chain JSONL archive verifiable via `pantau verify-archive` for chain-of-custody and compliance audits.
 - **Embedded SOC Dashboard & Observability:** Zero-dependency SOC web console at `http://127.0.0.1:8080/` plus a Prometheus `/metrics` endpoint.
 
+## SOC Dashboard Showcase
+
+### Alerts & Executive KPIs
+![Alerts Dashboard](docs/screenshots/01_alerts_dashboard.png)
+
+### Guardrailed MikroTik Response Approvals
+![Response Approvals](docs/screenshots/02_response_approvals.png)
+
+### Incident Cases & SLA Tracking
+![Cases and SLA](docs/screenshots/03_cases_sla.png)
+
+### Immutable Audit Log
+![Audit Log](docs/screenshots/04_audit_log.png)
+
 ## Included Detection Rules
 
 | Rule ID | Name | Type | MITRE ATT&CK | Severity |
