@@ -1,7 +1,13 @@
+<div align="center">
+
+<img src="docs/assets/pantau-logo.jpg" alt="Pantau Logo" width="128" style="border-radius: 20px;" />
+
 # Pantau
 
 [![CI](https://github.com/filan20/Pantau/actions/workflows/ci.yml/badge.svg)](https://github.com/filan20/Pantau/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+</div>
 
 A lightweight, single-binary Mini SIEM written in Rust for mid-sized network and security operations teams.
 
@@ -39,16 +45,16 @@ flowchart LR
 ## SOC Dashboard Showcase
 
 ### Alerts & Executive KPIs
-![Alerts Dashboard](docs/screenshots/01_alerts_dashboard.png)
+![Alerts Dashboard](docs/screenshots/soc-alerts.png)
 
 ### Guardrailed MikroTik Response Approvals
-![Response Approvals](docs/screenshots/02_response_approvals.png)
+![Response Approvals](docs/screenshots/soc-approvals.png)
 
 ### Incident Cases & SLA Tracking
-![Cases and SLA](docs/screenshots/03_cases_sla.png)
+![Cases and SLA](docs/screenshots/soc-cases.png)
 
 ### Immutable Audit Log
-![Audit Log](docs/screenshots/04_audit_log.png)
+![Audit Log](docs/screenshots/soc-audit.png)
 
 ## Included Detection Rules
 
