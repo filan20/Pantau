@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "pantau"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
 authors = ["Filan Firmansyah <filanfirmansyah20@gmail.com>"]
@@ -23,6 +23,7 @@ pantau-api = { path = "crates/pantau-api" }
 
 anyhow = "1"
 axum = "0.8"
+base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
 humantime-serde = "1"

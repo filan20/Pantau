@@ -13,6 +13,10 @@ queue_capacity = 10000
 
 [api]
 bind = "127.0.0.1:8080"
+# Optional authentication for the SOC dashboard & REST API (/health stays open)
+# basic_user = "socadmin"
+# basic_pass = "change-me"       # or set PANTAU_API_PASS
+# bearer_token = "change-me"     # or set PANTAU_API_TOKEN
 
 [enrichment]
 assets_path = "assets.yaml"

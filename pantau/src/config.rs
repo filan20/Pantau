@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use pantau_alert::TelegramConfig;
+use pantau_api::ApiAuth;
 use pantau_core::Severity;
 use pantau_respond::{ResponderConfig, ResponseMode};
 use serde::Deserialize;
@@ -39,6 +40,9 @@ pub struct CollectorConfig {
 #[serde(default)]
 pub struct ApiConfig {
     pub bind: Option<SocketAddr>,
+    pub basic_user: Option<String>,
+    pub basic_pass: Option<String>,
+    pub bearer_token: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -108,6 +112,9 @@ impl Default for ApiConfig {
     fn default() -> Self {
         Self {
             bind: Some("127.0.0.1:8080".parse().expect("valid default api addr")),
+            basic_user: None,
+            basic_pass: None,
+            bearer_token: None,
         }
     }
 }
@@ -180,8 +187,26 @@ impl Config {
         {
             cfg.telegram.chat_id = Some(chat_id);
         }
+        if let Ok(token) = std::env::var("PANTAU_API_TOKEN")
+            && !token.is_empty()
+        {
+            cfg.api.bearer_token = Some(token);
+        }
+        if let Ok(pass) = std::env::var("PANTAU_API_PASS")
+            && !pass.is_empty()
+        {
+            cfg.api.basic_pass = Some(pass);
+        }
 
         Ok(cfg)
+    }
+
+    pub fn api_auth(&self) -> ApiAuth {
+        ApiAuth {
+            basic_user: self.api.basic_user.clone(),
+            basic_pass: self.api.basic_pass.clone(),
+            bearer_token: self.api.bearer_token.clone(),
+        }
     }
 
     pub fn telegram_config(&self) -> Option<TelegramConfig> {

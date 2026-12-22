@@ -3,11 +3,13 @@
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::http::{StatusCode, header};
-use axum::response::{Html, IntoResponse, Json};
+use axum::middleware::{self, Next};
+use axum::response::{Html, IntoResponse, Json, Response};
 use axum::routing::{get, patch, post};
 use axum::Router;
+use base64::Engine as _;
 use pantau_core::{RawLog, Severity};
 use pantau_detect::RuleSummary;
 use pantau_respond::{BlockOutcome, Responder};
@@ -32,12 +34,70 @@ pub enum ApiError {
     Serve(#[from] std::io::Error),
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct ApiAuth {
+    pub basic_user: Option<String>,
+    pub basic_pass: Option<String>,
+    pub bearer_token: Option<String>,
+}
+
+impl ApiAuth {
+    pub fn is_enabled(&self) -> bool {
+        self.bearer_token.as_deref().is_some_and(|t| !t.is_empty())
+            || (self.basic_user.as_deref().is_some_and(|u| !u.is_empty())
+                && self.basic_pass.as_deref().is_some_and(|p| !p.is_empty()))
+    }
+
+    pub fn verify_header(&self, auth_header: Option<&str>) -> bool {
+        if !self.is_enabled() {
+            return true;
+        }
+        let Some(raw) = auth_header else {
+            return false;
+        };
+
+        if let Some(token) = raw.strip_prefix("Bearer ").map(str::trim)
+            && let Some(expected) = self.bearer_token.as_deref()
+            && !expected.is_empty()
+            && constant_time_eq(token.as_bytes(), expected.as_bytes())
+        {
+            return true;
+        }
+
+        if let Some(encoded) = raw.strip_prefix("Basic ").map(str::trim)
+            && let (Some(exp_user), Some(exp_pass)) =
+                (self.basic_user.as_deref(), self.basic_pass.as_deref())
+            && let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(encoded)
+            && let Ok(pair) = String::from_utf8(decoded)
+            && let Some((u, p)) = pair.split_once(':')
+            && constant_time_eq(u.as_bytes(), exp_user.as_bytes())
+            && constant_time_eq(p.as_bytes(), exp_pass.as_bytes())
+        {
+            return true;
+        }
+
+        false
+    }
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
 #[derive(Clone)]
 pub struct ApiState {
     pub store: Store,
     pub rules: Arc<Vec<RuleSummary>>,
     pub responder: Arc<Responder>,
     pub ingest_tx: mpsc::Sender<RawLog>,
+    pub auth: ApiAuth,
 }
 
 #[derive(Deserialize)]
@@ -87,9 +147,8 @@ struct DecisionRequest {
 }
 
 pub fn build_router(state: ApiState) -> Router {
-    Router::new()
+    let protected = Router::new()
         .route("/", get(dashboard))
-        .route("/health", get(health))
         .route("/metrics", get(metrics))
         .route("/api/v1/stats", get(get_stats))
         .route("/api/v1/events", get(get_events))
@@ -103,7 +162,33 @@ pub fn build_router(state: ApiState) -> Router {
         .route("/api/v1/actions/{id}/reject", post(reject_action))
         .route("/api/v1/audit", get(get_audit))
         .route("/api/v1/report/summary", get(get_report))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_auth,
+        ));
+
+    Router::new()
+        .route("/health", get(health))
+        .merge(protected)
         .with_state(state)
+}
+
+async fn require_auth(State(state): State<ApiState>, req: Request, next: Next) -> Response {
+    let header_val = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok());
+
+    if state.auth.verify_header(header_val) {
+        next.run(req).await
+    } else {
+        (
+            StatusCode::UNAUTHORIZED,
+            [(header::WWW_AUTHENTICATE, "Basic realm=\"Pantau SOC\"")],
+            Json(serde_json::json!({ "error": "authentication required" })),
+        )
+            .into_response()
+    }
 }
 
 pub async fn serve(addr: SocketAddr, state: ApiState) -> Result<(), ApiError> {
@@ -479,4 +564,28 @@ fn server_error(err: impl std::fmt::Display) -> axum::response::Response {
         Json(serde_json::json!({ "error": err.to_string() })),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verifies_bearer_and_basic_auth() {
+        let auth = ApiAuth {
+            basic_user: Some("socadmin".to_string()),
+            basic_pass: Some("s3cr3t".to_string()),
+            bearer_token: Some("tok-123".to_string()),
+        };
+        assert!(auth.is_enabled());
+        assert!(!auth.verify_header(None));
+        assert!(!auth.verify_header(Some("Bearer wrong")));
+        assert!(auth.verify_header(Some("Bearer tok-123")));
+
+        let encoded = base64::engine::general_purpose::STANDARD.encode("socadmin:s3cr3t");
+        assert!(auth.verify_header(Some(&format!("Basic {encoded}"))));
+
+        let bad = base64::engine::general_purpose::STANDARD.encode("socadmin:nope");
+        assert!(!auth.verify_header(Some(&format!("Basic {bad}"))));
+    }
 }

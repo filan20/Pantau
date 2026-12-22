@@ -5,7 +5,7 @@ use std::io::{BufRead, BufReader};
 use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use chrono::Utc;
@@ -126,6 +126,12 @@ enum Command {
     VerifyArchive {
         /// Path to the JSONL archive file (defaults to configured storage.archive_path).
         path: Option<PathBuf>,
+    },
+    /// Benchmark in-memory parser, enrichment and detection throughput.
+    Bench {
+        /// Total number of mixed log events to process.
+        #[arg(short, long, default_value_t = 50_000)]
+        events: usize,
     },
     /// Show event and alert counts in storage.
     Stats,
@@ -362,6 +368,7 @@ async fn main() -> Result<()> {
                 );
             }
         }
+        Command::Bench { events } => cmd_bench(cfg, events),
         Command::Stats => {
             let store = Store::open(&cfg.storage.sqlite_path).await?;
             let stats = store.stats().await?;
@@ -421,11 +428,14 @@ async fn cmd_run(cfg: Config) -> Result<()> {
     }
 
     if let Some(api_addr) = cfg.api.bind {
+        let auth = cfg.api_auth();
+        info!(auth_enabled = auth.is_enabled(), "configuring REST API");
         let api_state = ApiState {
             store: store.clone(),
             rules: Arc::new(engine.rule_summaries()),
             responder: responder.clone(),
             ingest_tx: tx.clone(),
+            auth,
         };
         tokio::spawn(async move {
             if let Err(err) = pantau_api::serve(api_addr, api_state).await {
@@ -663,4 +673,46 @@ async fn dispatch_alerts(
             notifier.notify(alert).await;
         }
     }
+}
+
+fn cmd_bench(cfg: Config, total_events: usize) -> Result<()> {
+    let specs = load_rules_dir(&cfg.rules_dir)?;
+    let mut engine = Engine::new(specs)?;
+    let enricher = Enricher::load(
+        cfg.enrichment.assets_path.as_deref(),
+        cfg.enrichment.threat_intel_path.as_deref(),
+    )?;
+
+    let templates = [
+        "<38>Dec 22 09:01:01 app-srv-01 sshd[4201]: Failed password for root from 203.0.113.45 port 51201 ssh2",
+        "<134>Dec 22 09:02:01 core-rtr system,error,critical: login failure for user admin from 198.51.100.88 via winbox",
+        "<134>Dec 22 09:05:10 core-rtr firewall,info: forward: in:bridge-lan out:vlan-srv, proto TCP (SYN), 10.10.2.99:50001->10.0.1.10:443, len 60",
+        "<189>Dec 22 09:05:00 dist-sw-01 %SYS-5-CONFIG_I: Configured from console by netadmin on vty0 (10.10.50.12)",
+        r#"10.10.20.15 - - [22/Dec/2026:08:56:10 +0700] "GET /portal/dashboard HTTP/1.1" 200 1842 "-" "Mozilla/5.0""#,
+        r#"198.51.100.77 - - [22/Dec/2026:09:06:22 +0700] "GET /academic/student.php?id=1%27%20UNION%20SELECT%201,2,3-- HTTP/1.1" 200 4512 "-" "sqlmap/1.8""#,
+    ];
+
+    let raws: Vec<RawLog> = templates.iter().map(|l| RawLog::new(None, *l)).collect();
+    let start = Instant::now();
+    let mut total_alerts = 0usize;
+
+    for i in 0..total_events {
+        let mut ev = pantau_parser::parse(&raws[i % raws.len()]);
+        enricher.enrich(&mut ev);
+        total_alerts += engine.evaluate(&ev).len();
+    }
+
+    let elapsed = start.elapsed();
+    let secs = elapsed.as_secs_f64().max(1e-9);
+    let eps = total_events as f64 / secs;
+    let us_per_event = (secs * 1_000_000.0) / total_events as f64;
+
+    println!("Pantau Pipeline Benchmark (parse + enrich + 12 YAML rules)");
+    println!("----------------------------------------------------------");
+    println!("Events processed : {}", total_events);
+    println!("Alerts triggered : {}", total_alerts);
+    println!("Elapsed          : {:.3} s", secs);
+    println!("Throughput       : {:.0} events/sec (single-threaded)", eps);
+    println!("Avg latency      : {:.2} us/event", us_per_event);
+    Ok(())
 }

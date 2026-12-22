@@ -1000,7 +1000,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "pantau"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1023,7 +1023,7 @@ dependencies = [
 
 [[package]]
 name = "pantau-alert"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "pantau-core",
  "reqwest",
@@ -1034,9 +1034,10 @@ dependencies = [
 
 [[package]]
 name = "pantau-api"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "pantau-core",
  "pantau-detect",
  "pantau-respond",
@@ -1050,7 +1051,7 @@ dependencies = [
 
 [[package]]
 name = "pantau-collector"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "pantau-core",
  "thiserror",
@@ -1060,7 +1061,7 @@ dependencies = [
 
 [[package]]
 name = "pantau-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "serde",
@@ -1068,7 +1069,7 @@ dependencies = [
 
 [[package]]
 name = "pantau-detect"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "humantime-serde",
@@ -1082,7 +1083,7 @@ dependencies = [
 
 [[package]]
 name = "pantau-enrich"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ipnet",
  "pantau-core",
@@ -1093,7 +1094,7 @@ dependencies = [
 
 [[package]]
 name = "pantau-parser"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "pantau-core",
@@ -1102,7 +1103,7 @@ dependencies = [
 
 [[package]]
 name = "pantau-respond"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "ipnet",
@@ -1115,7 +1116,7 @@ dependencies = [
 
 [[package]]
 name = "pantau-store"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "pantau-core",

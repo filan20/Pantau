@@ -40,7 +40,8 @@ flowchart LR
 - **Guardrailed Active Response:** MikroTik RouterOS v7 REST API IP blocking (`address-list`) protected by a permanent private/management whitelist, mandatory TTL expiration, hourly circuit breaker, approval workflow (`notify_only`, `approval` or `auto`) and dry-run mode by default.
 - **Case Management, SLA & Audit Trail:** Auto-opens cases on Critical alerts, computes acknowledge and containment SLA deadlines by severity, tracks status transitions (`new` -> `triaged` -> `in_progress` -> `contained` -> `resolved` -> `closed`) and records every action in an audit log.
 - **Tamper-Evident Evidence Archive:** Appends every raw log line to a SHA-256 hash-chain JSONL archive verifiable via `pantau verify-archive` for chain-of-custody and compliance audits.
-- **Embedded SOC Dashboard & Observability:** Zero-dependency SOC web console at `http://127.0.0.1:8080/` plus a Prometheus `/metrics` endpoint.
+- **Embedded SOC Dashboard & Observability:** Zero-dependency SOC web console at `http://127.0.0.1:8080/` with optional HTTP Basic Auth and Bearer Token protection plus a Prometheus `/metrics` endpoint.
+- **SOC Governance Ready:** Full 11-step operational workflow documentation (L1 triage, NIST SP 800-61 lifecycle, SLA matrix and UU PDP 3x24h compliance) in [docs/business-process.md](docs/business-process.md).
 
 ## SOC Dashboard Showcase
 
@@ -125,7 +126,7 @@ cp threat_intel.example.txt threat_intel.txt
 Edit `pantau.toml` for your environment:
 
 - **`[collector]`**: set `udp_bind` and `tcp_bind` (default `0.0.0.0:1514`). Open `1514/udp` and `1514/tcp` on your host firewall for internal network devices.
-- **`[api]`**: default is `127.0.0.1:8080` (local machine only). To access the SOC dashboard from another workstation on your management LAN, set `bind = "0.0.0.0:8080"` behind your internal firewall, VPN or reverse proxy (do not expose port `8080` directly to the public internet).
+- **`[api]`**: default is `127.0.0.1:8080` (local machine only). To access the SOC dashboard from another workstation on your management LAN, set `bind = "0.0.0.0:8080"` and enable authentication via `basic_user` / `basic_pass` (or `PANTAU_API_PASS`) and/or `bearer_token` (or `PANTAU_API_TOKEN`) behind your internal firewall or VPN.
 - **`[responder]`**: choose `mode` (`notify_only`, `approval` or `auto`). Keep `dry_run = true` while testing, then set `mikrotik_url`, `mikrotik_user`, `mikrotik_pass` and `dry_run = false` when connecting to a RouterOS v7 device.
 - **`[telegram]`**: create a bot via `@BotFather` on Telegram to obtain your `bot_token`, get your `chat_id` (for example via `@userinfobot` or a group chat ID) and set them in `pantau.toml` or export `PANTAU_TELEGRAM_TOKEN` and `PANTAU_TELEGRAM_CHAT_ID`.
 
@@ -189,6 +190,22 @@ pantau report
 
 # Verify SHA-256 hash-chain integrity of the raw log archive
 pantau verify-archive
+```
+
+## Performance Benchmark
+
+Measured with `pantau bench --events 100000` (release build, single-threaded pipeline executing `parse + enrich + 12 YAML rules` over mixed SSH, MikroTik, Cisco and Nginx logs):
+
+| Metric | Result |
+| :--- | :--- |
+| **Events Processed** | `100,000` |
+| **Throughput** | `~12,200 events/sec` (single core) |
+| **Average Latency** | `81.98 µs / event` |
+
+Reproduce on your own hardware:
+
+```bash
+cargo run --release -- --assets assets.example.yaml --threat-intel threat_intel.example.txt bench --events 100000
 ```
 
 ## REST API & Observability Endpoints
