@@ -18,6 +18,7 @@ services:
 
   attack-replayer:
     image: alpine:3.21
+    profiles: ["demo"]
     depends_on:
       pantau:
         condition: service_healthy

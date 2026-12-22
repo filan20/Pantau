@@ -75,14 +75,30 @@ flowchart LR
 
 ## Getting Started
 
-### Prerequisites
-
-- **Build from source:** Rust `1.88+` (`rustc` and `cargo`)
-- **Container deployment:** Docker and Docker Compose
-
 ### 1. Installation
 
-#### Option A: Build Single Binary from Source
+#### Option A: Download Pre-built Binary (Fastest)
+
+Download the latest Linux (`pantau-linux-x86_64.tar.gz`) or Windows (`pantau-windows-x86_64.zip`) archive from the [GitHub Releases](https://github.com/filan20/Pantau/releases) page, extract it and jump straight to **Step 2: Configuration**.
+
+#### Option B: Run with Docker Compose
+
+```bash
+git clone https://github.com/filan20/Pantau.git
+cd Pantau
+
+# Production / clean start (no sample attack data):
+docker compose up -d --build
+
+# Or try the interactive demo with bundled attack logs:
+docker compose --profile demo up --build
+```
+
+Pantau starts with the SOC dashboard on `http://<SERVER_IP>:8080/` and Syslog UDP/TCP listening on port `1514`.
+
+#### Option C: Build Single Binary from Source
+
+Requires Rust `1.88+` (`rustc` and `cargo`):
 
 ```bash
 git clone https://github.com/filan20/Pantau.git
@@ -90,21 +106,11 @@ cd Pantau
 cargo build --release --bin pantau
 ```
 
-The compiled binary is available at `target/release/pantau` (or `target\release\pantau.exe` on Windows). You can also install it into your Cargo `PATH`:
+The compiled binary is created at `target/release/pantau` (or `target\release\pantau.exe` on Windows). Optionally install it into your `PATH`:
 
 ```bash
 cargo install --path pantau
 ```
-
-#### Option B: Run with Docker Compose
-
-```bash
-git clone https://github.com/filan20/Pantau.git
-cd Pantau
-docker compose up -d --build
-```
-
-This starts Pantau on `http://localhost:8080/` (Syslog UDP/TCP on port `1514`) and streams `testdata/sample_attack.log` via the included `attack-replayer` service so you can explore the SOC dashboard immediately.
 
 ### 2. Configuration
 
@@ -116,12 +122,12 @@ cp assets.example.yaml assets.yaml
 cp threat_intel.example.txt threat_intel.txt
 ```
 
-Edit `pantau.toml` to match your environment:
+Edit `pantau.toml` for your environment:
 
-- **`[collector]`**: set `udp_bind` and `tcp_bind` (default `0.0.0.0:1514`).
-- **`[api]`**: set the SOC dashboard and REST API address (default `127.0.0.1:8080`).
+- **`[collector]`**: set `udp_bind` and `tcp_bind` (default `0.0.0.0:1514`). Open `1514/udp` and `1514/tcp` on your host firewall for internal network devices.
+- **`[api]`**: default is `127.0.0.1:8080` (local machine only). To access the SOC dashboard from another workstation on your management LAN, set `bind = "0.0.0.0:8080"` behind your internal firewall, VPN or reverse proxy (do not expose port `8080` directly to the public internet).
 - **`[responder]`**: choose `mode` (`notify_only`, `approval` or `auto`). Keep `dry_run = true` while testing, then set `mikrotik_url`, `mikrotik_user`, `mikrotik_pass` and `dry_run = false` when connecting to a RouterOS v7 device.
-- **`[telegram]`**: configure `bot_token` and `chat_id` or export `PANTAU_TELEGRAM_TOKEN` and `PANTAU_TELEGRAM_CHAT_ID` as environment variables.
+- **`[telegram]`**: create a bot via `@BotFather` on Telegram to obtain your `bot_token`, get your `chat_id` (for example via `@userinfobot` or a group chat ID) and set them in `pantau.toml` or export `PANTAU_TELEGRAM_TOKEN` and `PANTAU_TELEGRAM_CHAT_ID`.
 
 Validate your YAML detection rules before starting:
 
@@ -131,14 +137,19 @@ pantau rules
 
 ### 3. Connect Log Sources
 
-Forward syslog traffic from your network devices and Linux servers to `<PANTAU_IP>:1514`:
+Forward syslog traffic from your network devices and servers to `<PANTAU_IP>:1514`:
 
-- **MikroTik RouterOS:**
+- **MikroTik RouterOS (logging + firewall drop rule for active response):**
   ```routeros
+  # Forward security, firewall and DHCP logs to Pantau
   /system logging action add name=pantau target=remote remote=<PANTAU_IP> remote-port=1514
   /system logging add topics=system,error,critical action=pantau
   /system logging add topics=firewall,info action=pantau
   /system logging add topics=dhcp,warning action=pantau
+
+  # Required so IPs added to `pantau-block` are actually dropped
+  /ip firewall filter add chain=input src-address-list=pantau-block action=drop place-before=0 comment="Drop IPs blocked by Pantau"
+  /ip firewall filter add chain=forward src-address-list=pantau-block action=drop place-before=0 comment="Drop forwarded traffic blocked by Pantau"
   ```
 - **Cisco IOS:**
   ```text
@@ -149,6 +160,10 @@ Forward syslog traffic from your network devices and Linux servers to `<PANTAU_I
   ```text
   *.* @<PANTAU_IP>:1514
   ```
+- **Nginx (web access logs):**
+  ```nginx
+  access_log syslog:server=<PANTAU_IP>:1514,tag=nginx combined;
+  ```
 
 ### 4. Run Pantau
 
@@ -156,7 +171,7 @@ Forward syslog traffic from your network devices and Linux servers to `<PANTAU_I
 pantau run
 ```
 
-Open `http://127.0.0.1:8080/` in your browser to access the SOC dashboard.
+Open `http://127.0.0.1:8080/` (or `http://<SERVER_IP>:8080/` if bound to your LAN) to access the SOC dashboard.
 
 ### 5. Common CLI Operations
 
