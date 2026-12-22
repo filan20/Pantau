@@ -1,0 +1,5 @@
+# Example threat intelligence IP/CIDR blocklist
+# Format: <ip-or-cidr> [# <feed-name>]
+185.220.101.0/24 # tor-exit-abuse
+192.0.2.200 # known-c2-indicator
+203.0.113.99 # web-scanner-feed

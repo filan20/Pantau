@@ -54,6 +54,6 @@ mod alert;
 mod event;
 mod raw;
 
-pub use alert::{Alert, Severity};
-pub use event::{Category, Event, Outcome, SourceType, percent_decode};
+pub use alert::{Alert, Severity, calculate_risk_score};
+pub use event::{Category, Criticality, Event, Outcome, SourceType, percent_decode};
 pub use raw::RawLog;

@@ -38,6 +38,28 @@ str_enum! {
     }
 }
 
+str_enum! {
+    /// Business criticality assigned to an asset in the inventory.
+    Criticality {
+        Low => "low",
+        Medium => "medium",
+        High => "high",
+        Critical => "critical",
+    }
+}
+
+impl Criticality {
+    /// Multiplier applied when computing alert risk scores.
+    pub fn weight(&self) -> f32 {
+        match self {
+            Criticality::Low => 0.85,
+            Criticality::Medium => 1.0,
+            Criticality::High => 1.25,
+            Criticality::Critical => 1.5,
+        }
+    }
+}
+
 /// Field names that detection rules can reference.
 const FIELDS: &[&str] = &[
     "source.type",
@@ -59,6 +81,11 @@ const FIELDS: &[&str] = &[
     "http.path.decoded",
     "http.status",
     "user_agent",
+    "asset.name",
+    "asset.owner",
+    "asset.criticality",
+    "threat.intel_match",
+    "threat.intel_source",
     "message",
     "raw",
 ];
@@ -91,6 +118,11 @@ pub struct Event {
     pub http_path: Option<String>,
     pub http_status: Option<u16>,
     pub user_agent: Option<String>,
+    pub asset_name: Option<String>,
+    pub asset_owner: Option<String>,
+    pub asset_criticality: Option<Criticality>,
+    pub threat_intel_match: bool,
+    pub threat_intel_source: Option<String>,
     /// Log message without the syslog header.
     pub message: String,
     /// Original log line.
@@ -121,6 +153,11 @@ impl Event {
             http_path: None,
             http_status: None,
             user_agent: None,
+            asset_name: None,
+            asset_owner: None,
+            asset_criticality: None,
+            threat_intel_match: false,
+            threat_intel_source: None,
             message: raw.data.clone(),
             raw: raw.data.clone(),
         }
@@ -167,6 +204,17 @@ impl Event {
                 .map(|p| Cow::Owned(percent_decode(p))),
             "http.status" => owned(self.http_status),
             "user_agent" => text(&self.user_agent),
+            "asset.name" => text(&self.asset_name),
+            "asset.owner" => text(&self.asset_owner),
+            "asset.criticality" => self
+                .asset_criticality
+                .map(|c| Cow::Borrowed(c.as_str())),
+            "threat.intel_match" => Some(Cow::Borrowed(if self.threat_intel_match {
+                "true"
+            } else {
+                "false"
+            })),
+            "threat.intel_source" => text(&self.threat_intel_source),
             "message" => Some(Cow::Borrowed(self.message.as_str())),
             "raw" => Some(Cow::Borrowed(self.raw.as_str())),
             _ => None,

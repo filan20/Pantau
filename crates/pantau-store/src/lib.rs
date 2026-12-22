@@ -49,6 +49,7 @@ pub struct StoredAlert {
     pub rule_id: String,
     pub rule_name: String,
     pub severity: String,
+    pub risk_score: i64,
     pub mitre: String,
     pub group_key: String,
     pub event_count: i64,
@@ -140,6 +141,7 @@ impl Store {
                 rule_id      TEXT NOT NULL,
                 rule_name    TEXT NOT NULL,
                 severity     TEXT NOT NULL,
+                risk_score   INTEGER NOT NULL DEFAULT 50,
                 mitre        TEXT NOT NULL,
                 group_key    TEXT NOT NULL,
                 event_count  INTEGER NOT NULL,
@@ -206,15 +208,16 @@ impl Store {
         let res = sqlx::query(
             r#"
             INSERT INTO alerts (
-                created_at, rule_id, rule_name, severity, mitre,
+                created_at, rule_id, rule_name, severity, risk_score, mitre,
                 group_key, event_count, first_seen, last_seen, summary, samples_json
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
             "#,
         )
         .bind(alert.created_at.to_rfc3339())
         .bind(&alert.rule_id)
         .bind(&alert.rule_name)
         .bind(alert.severity.as_str())
+        .bind(i64::from(alert.risk_score))
         .bind(mitre)
         .bind(alert.group_key())
         .bind(alert.event_count as i64)
@@ -277,7 +280,7 @@ impl Store {
         limit: i64,
     ) -> Result<Vec<StoredAlert>, StoreError> {
         let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(
-            "SELECT id, created_at, rule_id, rule_name, severity, mitre, group_key, event_count, summary FROM alerts WHERE 1=1",
+            "SELECT id, created_at, rule_id, rule_name, severity, risk_score, mitre, group_key, event_count, summary FROM alerts WHERE 1=1",
         );
         if let Some(sev) = severity {
             qb.push(" AND severity = ").push_bind(sev.as_str());
@@ -294,6 +297,7 @@ impl Store {
                 rule_id: r.get("rule_id"),
                 rule_name: r.get("rule_name"),
                 severity: r.get("severity"),
+                risk_score: r.get("risk_score"),
                 mitre: r.get("mitre"),
                 group_key: r.get("group_key"),
                 event_count: r.get("event_count"),

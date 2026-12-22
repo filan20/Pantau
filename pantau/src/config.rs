@@ -12,6 +12,8 @@ use serde::Deserialize;
 pub struct Config {
     pub storage: StorageConfig,
     pub collector: CollectorConfig,
+    pub api: ApiConfig,
+    pub enrichment: EnrichmentConfig,
     pub rules_dir: PathBuf,
     pub telegram: TelegramSection,
 }
@@ -32,6 +34,19 @@ pub struct CollectorConfig {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
+pub struct ApiConfig {
+    pub bind: Option<SocketAddr>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct EnrichmentConfig {
+    pub assets_path: Option<PathBuf>,
+    pub threat_intel_path: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
 pub struct TelegramSection {
     pub enabled: bool,
     pub bot_token: Option<String>,
@@ -44,6 +59,8 @@ impl Default for Config {
         Self {
             storage: StorageConfig::default(),
             collector: CollectorConfig::default(),
+            api: ApiConfig::default(),
+            enrichment: EnrichmentConfig::default(),
             rules_dir: PathBuf::from("rules"),
             telegram: TelegramSection::default(),
         }
@@ -64,6 +81,23 @@ impl Default for CollectorConfig {
             udp_bind: Some("0.0.0.0:1514".parse().expect("valid default udp addr")),
             tcp_bind: Some("0.0.0.0:1514".parse().expect("valid default tcp addr")),
             queue_capacity: 10_000,
+        }
+    }
+}
+
+impl Default for ApiConfig {
+    fn default() -> Self {
+        Self {
+            bind: Some("127.0.0.1:8080".parse().expect("valid default api addr")),
+        }
+    }
+}
+
+impl Default for EnrichmentConfig {
+    fn default() -> Self {
+        Self {
+            assets_path: Some(PathBuf::from("assets.yaml")),
+            threat_intel_path: Some(PathBuf::from("threat_intel.txt")),
         }
     }
 }
@@ -99,7 +133,6 @@ impl Config {
             }
         };
 
-        // Allow environment variables to override Telegram secrets.
         if let Ok(token) = std::env::var("PANTAU_TELEGRAM_TOKEN")
             && !token.is_empty()
         {

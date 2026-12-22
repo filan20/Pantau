@@ -1,0 +1,15 @@
+id: UC-05
+name: Port Scan Detected
+description: Single source IP probing 10 or more distinct destination ports within 2 minutes.
+severity: medium
+mitre:
+  - T1046
+type: distinct
+group_by:
+  - src.ip
+distinct_field: dst.port
+threshold: 10
+window: 2m
+cooldown: 10m
+filter:
+  event.category: network

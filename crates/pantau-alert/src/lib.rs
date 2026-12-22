@@ -51,8 +51,9 @@ impl Notifier {
             alert.mitre.join(",")
         };
         format!(
-            "[ALERT] [{}] {} ({}) | mitre={} | group={} | count={} | {}",
+            "[ALERT] [{}|risk={}] {} ({}) | mitre={} | group={} | count={} | {}",
             alert.severity.as_str().to_uppercase(),
+            alert.risk_score,
             alert.rule_id,
             alert.rule_name,
             mitre,
@@ -79,13 +80,14 @@ impl Notifier {
             .unwrap_or_else(|| "-".to_string());
 
         format!(
-            "{icon} <b>[{sev}] {id}: {name}</b>\n\
+            "{icon} <b>[{sev} | Risk {risk}/100] {id}: {name}</b>\n\
              <b>Group:</b> <code>{group}</code>\n\
              <b>Events:</b> {count} | <b>MITRE:</b> {mitre}\n\
              <b>Summary:</b> {summary}\n\
              <b>Sample:</b>\n<pre>{sample}</pre>",
             icon = alert.severity.icon(),
             sev = alert.severity.as_str().to_uppercase(),
+            risk = alert.risk_score,
             id = escape_html(&alert.rule_id),
             name = escape_html(&alert.rule_name),
             group = escape_html(&alert.group_key()),

@@ -1,0 +1,12 @@
+id: UC-08
+name: Threat Intelligence IP Match
+description: Network or application activity involving an IP listed in the threat intelligence feed.
+severity: high
+mitre:
+  - T1071
+type: match
+group_by:
+  - src.ip
+cooldown: 10m
+filter:
+  threat.intel_match: "true"

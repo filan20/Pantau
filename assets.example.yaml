@@ -1,0 +1,18 @@
+assets:
+  - name: Core Campus Router
+    hostnames: [core-rtr]
+    ips: [10.0.0.1]
+    owner: Network Engineering
+    criticality: critical
+
+  - name: Distribution Switch 01
+    hostnames: [dist-sw-01]
+    ips: [10.0.0.2]
+    owner: Network Engineering
+    criticality: high
+
+  - name: Academic Portal Server
+    hostnames: [app-srv-01]
+    ips: [10.0.1.10]
+    owner: Information Systems
+    criticality: critical

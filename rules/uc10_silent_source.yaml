@@ -1,0 +1,16 @@
+id: UC-10
+name: Silent Log Source
+description: Tracked network or server log source stopped sending events for more than 15 minutes.
+severity: high
+mitre:
+  - T1070
+type: heartbeat
+group_by:
+  - host.name
+window: 15m
+cooldown: 30m
+filter:
+  source.type:
+    - mikrotik
+    - cisco
+    - linux

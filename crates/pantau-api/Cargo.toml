@@ -1,0 +1,20 @@
+[package]
+name = "pantau-api"
+description = "REST API and HTTP log ingestion server for Pantau"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+axum.workspace = true
+pantau-core.workspace = true
+pantau-detect.workspace = true
+pantau-store.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true

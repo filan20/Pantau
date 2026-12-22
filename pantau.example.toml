@@ -10,6 +10,13 @@ udp_bind = "0.0.0.0:1514"
 tcp_bind = "0.0.0.0:1514"
 queue_capacity = 10000
 
+[api]
+bind = "127.0.0.1:8080"
+
+[enrichment]
+assets_path = "assets.yaml"
+threat_intel_path = "threat_intel.txt"
+
 [telegram]
 # Can also be set via PANTAU_TELEGRAM_TOKEN and PANTAU_TELEGRAM_CHAT_ID
 enabled = false

@@ -14,11 +14,14 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
+chrono.workspace = true
 clap.workspace = true
 pantau-alert.workspace = true
+pantau-api.workspace = true
 pantau-collector.workspace = true
 pantau-core.workspace = true
 pantau-detect.workspace = true
+pantau-enrich.workspace = true
 pantau-parser.workspace = true
 pantau-store.workspace = true
 serde.workspace = true

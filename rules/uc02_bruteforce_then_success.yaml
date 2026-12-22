@@ -1,0 +1,22 @@
+id: UC-02
+name: Brute Force Followed by Successful Login
+description: Multiple failed authentications followed by a successful login from the same source IP and host.
+severity: critical
+mitre:
+  - T1110
+  - T1078
+type: sequence
+group_by:
+  - src.ip
+  - host.name
+window: 10m
+cooldown: 15m
+steps:
+  - filter:
+      event.category: authentication
+      event.outcome: failure
+    min_count: 5
+  - filter:
+      event.category: authentication
+      event.outcome: success
+    min_count: 1

@@ -3,6 +3,8 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::Criticality;
+
 str_enum! {
     /// Alert severity, ordered from least to most urgent.
     Severity {
@@ -23,6 +25,28 @@ impl Severity {
             Severity::Critical => "🔴",
         }
     }
+
+    /// Base numeric score (0-100 scale) before asset and threat intel weighting.
+    pub fn base_score(&self) -> f32 {
+        match self {
+            Severity::Low => 25.0,
+            Severity::Medium => 50.0,
+            Severity::High => 75.0,
+            Severity::Critical => 90.0,
+        }
+    }
+}
+
+/// Computes a bounded 0-100 risk score from rule severity, asset criticality and threat intel match.
+pub fn calculate_risk_score(
+    severity: Severity,
+    criticality: Option<Criticality>,
+    threat_intel_match: bool,
+) -> u16 {
+    let base = severity.base_score();
+    let asset_factor = criticality.map(|c| c.weight()).unwrap_or(1.0);
+    let intel_factor = if threat_intel_match { 1.25 } else { 1.0 };
+    (base * asset_factor * intel_factor).round().clamp(1.0, 100.0) as u16
 }
 
 /// A detection produced when an event or a group of events matches a rule.
@@ -31,6 +55,8 @@ pub struct Alert {
     pub rule_id: String,
     pub rule_name: String,
     pub severity: Severity,
+    /// Weighted risk score (1-100) factoring asset criticality and threat intel.
+    pub risk_score: u16,
     /// MITRE ATT&CK technique IDs.
     pub mitre: Vec<String>,
     /// Values of the rule's `group_by` fields, for example the attacker IP.

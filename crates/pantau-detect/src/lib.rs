@@ -4,4 +4,4 @@ mod engine;
 mod rule;
 
 pub use engine::Engine;
-pub use rule::{RuleError, RuleSpec, RuleType, load_rules_dir};
+pub use rule::{RuleError, RuleSpec, RuleSummary, RuleType, load_rules_dir};

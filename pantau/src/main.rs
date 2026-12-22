@@ -3,13 +3,18 @@ mod config;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
+use chrono::Utc;
 use clap::{Parser, Subcommand};
 use config::Config;
 use pantau_alert::Notifier;
-use pantau_core::{RawLog, Severity};
+use pantau_api::ApiState;
+use pantau_core::{Alert, RawLog, Severity};
 use pantau_detect::{Engine, load_rules_dir};
+use pantau_enrich::Enricher;
 use pantau_store::{EventQuery, Store};
 use tokio::sync::mpsc;
 use tracing::{error, info, warn};
@@ -34,15 +39,23 @@ struct Cli {
     #[arg(long, global = true)]
     rules: Option<PathBuf>,
 
+    /// Override asset inventory YAML path.
+    #[arg(long, global = true)]
+    assets: Option<PathBuf>,
+
+    /// Override threat intelligence IP/CIDR list path.
+    #[arg(long, global = true)]
+    threat_intel: Option<PathBuf>,
+
     #[command(subcommand)]
     command: Command,
 }
 
 #[derive(Subcommand)]
 enum Command {
-    /// Start syslog collectors and real-time detection pipeline.
+    /// Start syslog collectors, REST API and real-time detection pipeline.
     Run,
-    /// Replay a log file through the parser, storage and detection engine.
+    /// Replay a log file through the parser, enrichment, storage and detection engine.
     Replay {
         /// Path to a raw log file (one event per line).
         file: PathBuf,
@@ -91,6 +104,12 @@ async fn main() -> Result<()> {
     }
     if let Some(rules) = cli.rules {
         cfg.rules_dir = rules;
+    }
+    if let Some(assets) = cli.assets {
+        cfg.enrichment.assets_path = Some(assets);
+    }
+    if let Some(threat_intel) = cli.threat_intel {
+        cfg.enrichment.threat_intel_path = Some(threat_intel);
     }
 
     match cli.command {
@@ -141,10 +160,11 @@ async fn main() -> Result<()> {
             }
             for al in alerts {
                 println!(
-                    "#{} | {} | [{:<8}] {} ({}) | mitre={} | {} | count={}",
+                    "#{} | {} | [{:<8}|risk={:>3}] {} ({}) | mitre={} | {} | count={}",
                     al.id,
                     al.created_at,
                     al.severity.to_uppercase(),
+                    al.risk_score,
                     al.rule_id,
                     al.rule_name,
                     al.mitre,
@@ -156,13 +176,14 @@ async fn main() -> Result<()> {
         }
         Command::Rules => {
             let specs = load_rules_dir(&cfg.rules_dir)?;
-            let engine = Engine::new(specs.clone())?;
+            let engine = Engine::new(specs)?;
+            let summaries = engine.rule_summaries();
             println!(
                 "Loaded and validated {} rules from {}:\n",
-                engine.rule_count(),
+                summaries.len(),
                 cfg.rules_dir.display()
             );
-            for rule in specs {
+            for rule in summaries {
                 println!(
                     "  {:<6} | {:<8} | {:<9} | {:<15} | {}",
                     rule.id,
@@ -188,11 +209,17 @@ async fn main() -> Result<()> {
 async fn cmd_run(cfg: Config) -> Result<()> {
     let specs = load_rules_dir(&cfg.rules_dir)?;
     let mut engine = Engine::new(specs)?;
+    let enricher = Enricher::load(
+        cfg.enrichment.assets_path.as_deref(),
+        cfg.enrichment.threat_intel_path.as_deref(),
+    )?;
     let store = Store::open(&cfg.storage.sqlite_path).await?;
     let notifier = Notifier::new(cfg.telegram_config());
 
     info!(
         rules = engine.rule_count(),
+        assets = enricher.asset_count(),
+        threats = enricher.threat_count(),
         db = %cfg.storage.sqlite_path.display(),
         telegram = cfg.telegram_config().is_some(),
         "pantau starting"
@@ -218,7 +245,22 @@ async fn cmd_run(cfg: Config) -> Result<()> {
         });
     }
 
+    if let Some(api_addr) = cfg.api.bind {
+        let api_state = ApiState {
+            store: store.clone(),
+            rules: Arc::new(engine.rule_summaries()),
+            ingest_tx: tx.clone(),
+        };
+        tokio::spawn(async move {
+            if let Err(err) = pantau_api::serve(api_addr, api_state).await {
+                error!(%err, "REST API stopped");
+            }
+        });
+    }
+
     drop(tx);
+
+    let mut heartbeat_tick = tokio::time::interval(Duration::from_secs(30));
 
     loop {
         tokio::select! {
@@ -226,11 +268,15 @@ async fn cmd_run(cfg: Config) -> Result<()> {
                 info!("shutdown signal received");
                 break;
             }
+            _ = heartbeat_tick.tick() => {
+                let alerts = engine.check_heartbeats(Utc::now());
+                dispatch_alerts(&alerts, &store, &notifier, true).await;
+            }
             maybe_raw = rx.recv() => {
                 let Some(raw) = maybe_raw else {
                     break;
                 };
-                process_log(&raw, &store, &mut engine, &notifier, true).await;
+                process_log(&raw, &enricher, &store, &mut engine, &notifier, true).await;
             }
         }
     }
@@ -241,6 +287,10 @@ async fn cmd_run(cfg: Config) -> Result<()> {
 async fn cmd_replay(cfg: Config, file: PathBuf, no_notify: bool) -> Result<()> {
     let specs = load_rules_dir(&cfg.rules_dir)?;
     let mut engine = Engine::new(specs)?;
+    let enricher = Enricher::load(
+        cfg.enrichment.assets_path.as_deref(),
+        cfg.enrichment.threat_intel_path.as_deref(),
+    )?;
     let store = Store::open(&cfg.storage.sqlite_path).await?;
     let notifier = if no_notify {
         Notifier::new(None)
@@ -262,7 +312,7 @@ async fn cmd_replay(cfg: Config, file: PathBuf, no_notify: bool) -> Result<()> {
         }
         total_lines += 1;
         let raw = RawLog::new(None, trimmed);
-        total_alerts += process_log(&raw, &store, &mut engine, &notifier, !no_notify).await;
+        total_alerts += process_log(&raw, &enricher, &store, &mut engine, &notifier, !no_notify).await;
     }
 
     println!(
@@ -276,19 +326,31 @@ async fn cmd_replay(cfg: Config, file: PathBuf, no_notify: bool) -> Result<()> {
 
 async fn process_log(
     raw: &RawLog,
+    enricher: &Enricher,
     store: &Store,
     engine: &mut Engine,
     notifier: &Notifier,
     send_external: bool,
 ) -> usize {
-    let event = pantau_parser::parse(raw);
+    let mut event = pantau_parser::parse(raw);
+    enricher.enrich(&mut event);
 
     if let Err(err) = store.insert_event(&event).await {
         warn!(%err, "failed to store event");
     }
 
     let alerts = engine.evaluate(&event);
-    for alert in &alerts {
+    dispatch_alerts(&alerts, store, notifier, send_external).await;
+    alerts.len()
+}
+
+async fn dispatch_alerts(
+    alerts: &[Alert],
+    store: &Store,
+    notifier: &Notifier,
+    send_external: bool,
+) {
+    for alert in alerts {
         println!("{}", Notifier::format_console(alert));
         if let Err(err) = store.insert_alert(alert).await {
             warn!(rule_id = %alert.rule_id, %err, "failed to store alert");
@@ -297,5 +359,4 @@ async fn process_log(
             notifier.notify(alert).await;
         }
     }
-    alerts.len()
 }

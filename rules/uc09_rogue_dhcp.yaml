@@ -1,0 +1,13 @@
+id: UC-09
+name: Rogue DHCP Server Detected
+description: MikroTik DHCP alert reported an unauthorized DHCP server on the network.
+severity: medium
+mitre:
+  - T1557
+type: match
+group_by:
+  - host.name
+cooldown: 15m
+filter:
+  source.type: mikrotik
+  event.action: rogue_dhcp

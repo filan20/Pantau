@@ -13,12 +13,15 @@ rust-version = "1.88"
 [workspace.dependencies]
 pantau-core = { path = "crates/pantau-core" }
 pantau-parser = { path = "crates/pantau-parser" }
+pantau-enrich = { path = "crates/pantau-enrich" }
 pantau-detect = { path = "crates/pantau-detect" }
 pantau-store = { path = "crates/pantau-store" }
 pantau-collector = { path = "crates/pantau-collector" }
 pantau-alert = { path = "crates/pantau-alert" }
+pantau-api = { path = "crates/pantau-api" }
 
 anyhow = "1"
+axum = "0.8"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
 humantime-serde = "1"
