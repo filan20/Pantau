@@ -4,7 +4,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{StatusCode, header};
 use axum::response::{Html, IntoResponse, Json};
 use axum::routing::{get, patch, post};
 use axum::Router;
@@ -90,6 +90,7 @@ pub fn build_router(state: ApiState) -> Router {
     Router::new()
         .route("/", get(dashboard))
         .route("/health", get(health))
+        .route("/metrics", get(metrics))
         .route("/api/v1/stats", get(get_stats))
         .route("/api/v1/events", get(get_events))
         .route("/api/v1/alerts", get(get_alerts))
@@ -121,6 +122,61 @@ async fn dashboard() -> Html<&'static str> {
 
 async fn health() -> impl IntoResponse {
     Json(serde_json::json!({ "status": "ok" }))
+}
+
+async fn metrics(State(state): State<ApiState>) -> impl IntoResponse {
+    match state.store.executive_report().await {
+        Ok(rep) => {
+            let mut body = String::new();
+            body.push_str("# HELP pantau_events_total Total normalized events ingested.\n");
+            body.push_str("# TYPE pantau_events_total counter\n");
+            body.push_str(&format!("pantau_events_total {}\n", rep.total_events));
+
+            body.push_str("# HELP pantau_alerts_total Total triggered alerts by severity.\n");
+            body.push_str("# TYPE pantau_alerts_total counter\n");
+            for sev in ["low", "medium", "high", "critical"] {
+                let cnt = rep.alerts_by_severity.get(sev).copied().unwrap_or(0);
+                body.push_str(&format!("pantau_alerts_total{{severity=\"{sev}\"}} {cnt}\n"));
+            }
+
+            body.push_str("# HELP pantau_cases_open Currently open incident cases.\n");
+            body.push_str("# TYPE pantau_cases_open gauge\n");
+            body.push_str(&format!("pantau_cases_open {}\n", rep.open_cases));
+
+            body.push_str("# HELP pantau_cases_sla_overdue Unacknowledged cases past SLA.\n");
+            body.push_str("# TYPE pantau_cases_sla_overdue gauge\n");
+            body.push_str(&format!(
+                "pantau_cases_sla_overdue {}\n",
+                rep.overdue_sla_cases
+            ));
+
+            body.push_str("# HELP pantau_actions_pending Active response actions awaiting approval.\n");
+            body.push_str("# TYPE pantau_actions_pending gauge\n");
+            body.push_str(&format!("pantau_actions_pending {}\n", rep.pending_actions));
+
+            body.push_str("# HELP pantau_blocks_executed_total Total MikroTik IP blocks executed.\n");
+            body.push_str("# TYPE pantau_blocks_executed_total counter\n");
+            body.push_str(&format!(
+                "pantau_blocks_executed_total {}\n",
+                rep.executed_blocks
+            ));
+
+            body.push_str("# HELP pantau_rules_loaded Active YAML detection rules loaded.\n");
+            body.push_str("# TYPE pantau_rules_loaded gauge\n");
+            body.push_str(&format!("pantau_rules_loaded {}\n", state.rules.len()));
+
+            (
+                StatusCode::OK,
+                [(
+                    header::CONTENT_TYPE,
+                    "text/plain; version=0.0.4; charset=utf-8",
+                )],
+                body,
+            )
+                .into_response()
+        }
+        Err(err) => server_error(err),
+    }
 }
 
 async fn get_stats(State(state): State<ApiState>) -> impl IntoResponse {

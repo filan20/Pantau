@@ -4,6 +4,7 @@ rules_dir = "rules"
 
 [storage]
 sqlite_path = "data/pantau.db"
+archive_path = "data/archive.jsonl"
 
 [collector]
 udp_bind = "0.0.0.0:1514"

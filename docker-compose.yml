@@ -1,0 +1,30 @@
+services:
+  pantau:
+    build: .
+    container_name: pantau-siem
+    ports:
+      - "1514:1514/udp"
+      - "1514:1514/tcp"
+      - "8080:8080/tcp"
+    volumes:
+      - pantau-data:/app/data
+      - ./rules:/app/rules:ro
+      - ./lab/pantau.docker.toml:/app/pantau.toml:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  attack-replayer:
+    image: alpine:3.21
+    depends_on:
+      pantau:
+        condition: service_healthy
+    volumes:
+      - ./testdata/sample_attack.log:/sample_attack.log:ro
+      - ./lab/replay.sh:/replay.sh:ro
+    command: ["sh", "/replay.sh"]
+
+volumes:
+  pantau-data:

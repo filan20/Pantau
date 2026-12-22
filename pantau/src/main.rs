@@ -17,7 +17,7 @@ use pantau_core::{Alert, RawLog, Severity};
 use pantau_detect::{Engine, load_rules_dir};
 use pantau_enrich::Enricher;
 use pantau_respond::{BlockOutcome, Responder, ResponseMode};
-use pantau_store::{CreateAction, CreateCase, EventQuery, Store};
+use pantau_store::{CreateAction, CreateCase, EventQuery, HashChainArchive, Store};
 use tokio::sync::mpsc;
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
@@ -122,6 +122,11 @@ enum Command {
     Report,
     /// Validate and display loaded YAML detection rules.
     Rules,
+    /// Verify integrity of the SHA-256 hash-chain raw log archive.
+    VerifyArchive {
+        /// Path to the JSONL archive file (defaults to configured storage.archive_path).
+        path: Option<PathBuf>,
+    },
     /// Show event and alert counts in storage.
     Stats,
 }
@@ -336,6 +341,27 @@ async fn main() -> Result<()> {
             }
             Ok(())
         }
+        Command::VerifyArchive { path } => {
+            let target = path
+                .or(cfg.storage.archive_path)
+                .unwrap_or_else(|| PathBuf::from("data/archive.jsonl"));
+            let report = HashChainArchive::verify(&target)?;
+            if report.valid {
+                println!(
+                    "Archive VALID: {} records verified | head={} | file={}",
+                    report.records_checked,
+                    report.head_hash,
+                    target.display()
+                );
+                Ok(())
+            } else {
+                anyhow::bail!(
+                    "Archive TAMPERED ({}): {}",
+                    target.display(),
+                    report.error.unwrap_or_else(|| "unknown error".to_string())
+                );
+            }
+        }
         Command::Stats => {
             let store = Store::open(&cfg.storage.sqlite_path).await?;
             let stats = store.stats().await?;
@@ -355,6 +381,12 @@ async fn cmd_run(cfg: Config) -> Result<()> {
         cfg.enrichment.threat_intel_path.as_deref(),
     )?;
     let store = Store::open(&cfg.storage.sqlite_path).await?;
+    let mut archive = cfg
+        .storage
+        .archive_path
+        .as_deref()
+        .map(HashChainArchive::open)
+        .transpose()?;
     let notifier = Notifier::new(cfg.telegram_config());
     let responder = Arc::new(Responder::new(cfg.responder_config())?);
 
@@ -428,7 +460,17 @@ async fn cmd_run(cfg: Config) -> Result<()> {
                 let Some(raw) = maybe_raw else {
                     break;
                 };
-                process_log(&raw, &enricher, &store, &mut engine, &notifier, &responder, true).await;
+                process_log(
+                    &raw,
+                    &enricher,
+                    &store,
+                    archive.as_mut(),
+                    &mut engine,
+                    &notifier,
+                    &responder,
+                    true,
+                )
+                .await;
             }
         }
     }
@@ -444,6 +486,12 @@ async fn cmd_replay(cfg: Config, file: PathBuf, no_notify: bool) -> Result<()> {
         cfg.enrichment.threat_intel_path.as_deref(),
     )?;
     let store = Store::open(&cfg.storage.sqlite_path).await?;
+    let mut archive = cfg
+        .storage
+        .archive_path
+        .as_deref()
+        .map(HashChainArchive::open)
+        .transpose()?;
     let notifier = if no_notify {
         Notifier::new(None)
     } else {
@@ -469,6 +517,7 @@ async fn cmd_replay(cfg: Config, file: PathBuf, no_notify: bool) -> Result<()> {
             &raw,
             &enricher,
             &store,
+            archive.as_mut(),
             &mut engine,
             &notifier,
             &responder,
@@ -486,15 +535,23 @@ async fn cmd_replay(cfg: Config, file: PathBuf, no_notify: bool) -> Result<()> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn process_log(
     raw: &RawLog,
     enricher: &Enricher,
     store: &Store,
+    archive: Option<&mut HashChainArchive>,
     engine: &mut Engine,
     notifier: &Notifier,
     responder: &Responder,
     send_external: bool,
 ) -> usize {
+    if let Some(arch) = archive
+        && let Err(err) = arch.append(raw.received, &raw.data)
+    {
+        warn!(%err, "failed to append raw log to hash-chain archive");
+    }
+
     let mut event = pantau_parser::parse(raw);
     enricher.enrich(&mut event);
 

@@ -24,6 +24,7 @@ pub struct Config {
 #[serde(default)]
 pub struct StorageConfig {
     pub sqlite_path: PathBuf,
+    pub archive_path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -88,6 +89,7 @@ impl Default for StorageConfig {
     fn default() -> Self {
         Self {
             sqlite_path: PathBuf::from("data/pantau.db"),
+            archive_path: Some(PathBuf::from("data/archive.jsonl")),
         }
     }
 }

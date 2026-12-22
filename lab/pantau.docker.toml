@@ -1,0 +1,29 @@
+rules_dir = "rules"
+
+[storage]
+sqlite_path = "/app/data/pantau.db"
+archive_path = "/app/data/archive.jsonl"
+
+[collector]
+udp_bind = "0.0.0.0:1514"
+tcp_bind = "0.0.0.0:1514"
+queue_capacity = 10000
+
+[api]
+bind = "0.0.0.0:8080"
+
+[enrichment]
+assets_path = "assets.yaml"
+threat_intel_path = "threat_intel.txt"
+
+[responder]
+mode = "approval"
+dry_run = true
+address_list = "pantau-block"
+default_ttl_secs = 86400
+max_blocks_per_hour = 20
+extra_whitelist = []
+
+[telegram]
+enabled = false
+min_severity = "medium"

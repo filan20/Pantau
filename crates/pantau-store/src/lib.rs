@@ -1,10 +1,12 @@
 //! SQLite-backed hot storage for normalized events, alerts, cases, response actions and audit logs.
 
+mod archive;
 mod ops;
 
 use std::path::Path;
 use std::str::FromStr;
 
+pub use archive::{ArchiveRecord, GENESIS_HASH, HashChainArchive, VerifyReport};
 pub use ops::{
     AuditEntry, CreateAction, CreateCase, ExecutiveReport, StoredAction, StoredCase, UpdateCase,
     VALID_CASE_STATUSES, sla_deadlines,
