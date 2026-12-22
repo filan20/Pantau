@@ -1,0 +1,13 @@
+id: UC-07
+name: Potential Web Shell or Gambling Defacement Access
+description: Access pattern matching common PHP web shells or slot/gambling defacement paths on institutional websites.
+severity: critical
+mitre:
+  - T1505.003
+type: match
+group_by:
+  - src.ip
+cooldown: 5m
+filter:
+  source.type: web
+  http.path.decoded|regex: "(?i)((c99|r57|wso|b374k|alfa|shell)\\.php|\\?(cmd|exec|eval)=|(slot-gacor|judi-online|togel|maxwin|zeus-slot))"

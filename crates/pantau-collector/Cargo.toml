@@ -1,0 +1,15 @@
+[package]
+name = "pantau-collector"
+description = "Syslog UDP and TCP log collectors for Pantau"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+pantau-core.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true

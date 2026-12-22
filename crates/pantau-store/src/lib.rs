@@ -1,0 +1,342 @@
+//! SQLite-backed hot storage for normalized events and triggered alerts.
+
+use std::path::Path;
+use std::str::FromStr;
+
+use pantau_core::{Alert, Event, Severity};
+use serde::Serialize;
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
+use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum StoreError {
+    #[error("failed to prepare database directory: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("database error: {0}")]
+    Sqlx(#[from] sqlx::Error),
+    #[error("serialization error: {0}")]
+    Json(#[from] serde_json::Error),
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct EventQuery {
+    pub source_type: Option<String>,
+    pub category: Option<String>,
+    pub src_ip: Option<String>,
+    pub contains: Option<String>,
+    pub limit: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StoredEvent {
+    pub id: i64,
+    pub timestamp: String,
+    pub source_type: String,
+    pub host_name: Option<String>,
+    pub category: String,
+    pub outcome: String,
+    pub src_ip: Option<String>,
+    pub user_name: Option<String>,
+    pub message: String,
+    pub raw: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StoredAlert {
+    pub id: i64,
+    pub created_at: String,
+    pub rule_id: String,
+    pub rule_name: String,
+    pub severity: String,
+    pub mitre: String,
+    pub group_key: String,
+    pub event_count: i64,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StoreStats {
+    pub total_events: i64,
+    pub total_alerts: i64,
+}
+
+#[derive(Clone)]
+pub struct Store {
+    pool: SqlitePool,
+}
+
+impl Store {
+    /// Opens (or creates) a SQLite database at `path` and ensures the schema exists.
+    pub async fn open(path: &Path) -> Result<Self, StoreError> {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+
+        let url = format!("sqlite:{}", path.display());
+        let opts = SqliteConnectOptions::from_str(&url)?
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .synchronous(SqliteSynchronous::Normal);
+
+        let pool = SqlitePoolOptions::new()
+            .max_connections(5)
+            .connect_with(opts)
+            .await?;
+
+        let store = Self { pool };
+        store.init_schema().await?;
+        Ok(store)
+    }
+
+    /// Opens an in-memory SQLite database, useful for tests.
+    pub async fn open_in_memory() -> Result<Self, StoreError> {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await?;
+        let store = Self { pool };
+        store.init_schema().await?;
+        Ok(store)
+    }
+
+    async fn init_schema(&self) -> Result<(), StoreError> {
+        sqlx::query(
+            r#"
+            CREATE TABLE IF NOT EXISTS events (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                timestamp   TEXT NOT NULL,
+                ingest_time TEXT NOT NULL,
+                source_type TEXT NOT NULL,
+                host_name   TEXT,
+                host_ip     TEXT,
+                app         TEXT,
+                category    TEXT NOT NULL,
+                action      TEXT,
+                outcome     TEXT NOT NULL,
+                src_ip      TEXT,
+                src_port    INTEGER,
+                dst_ip      TEXT,
+                dst_port    INTEGER,
+                protocol    TEXT,
+                service     TEXT,
+                user_name   TEXT,
+                http_method TEXT,
+                http_path   TEXT,
+                http_status INTEGER,
+                user_agent  TEXT,
+                message     TEXT NOT NULL,
+                raw         TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_events_ts ON events(timestamp DESC);
+            CREATE INDEX IF NOT EXISTS idx_events_src_ip ON events(src_ip);
+            CREATE INDEX IF NOT EXISTS idx_events_source ON events(source_type);
+
+            CREATE TABLE IF NOT EXISTS alerts (
+                id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at   TEXT NOT NULL,
+                rule_id      TEXT NOT NULL,
+                rule_name    TEXT NOT NULL,
+                severity     TEXT NOT NULL,
+                mitre        TEXT NOT NULL,
+                group_key    TEXT NOT NULL,
+                event_count  INTEGER NOT NULL,
+                first_seen   TEXT NOT NULL,
+                last_seen    TEXT NOT NULL,
+                summary      TEXT NOT NULL,
+                samples_json TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_alerts_created ON alerts(created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_alerts_severity ON alerts(severity);
+            "#,
+        )
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn insert_event(&self, event: &Event) -> Result<i64, StoreError> {
+        let res = sqlx::query(
+            r#"
+            INSERT INTO events (
+                timestamp, ingest_time, source_type, host_name, host_ip, app,
+                category, action, outcome, src_ip, src_port, dst_ip, dst_port,
+                protocol, service, user_name, http_method, http_path, http_status,
+                user_agent, message, raw
+            ) VALUES (
+                ?1, ?2, ?3, ?4, ?5, ?6,
+                ?7, ?8, ?9, ?10, ?11, ?12, ?13,
+                ?14, ?15, ?16, ?17, ?18, ?19,
+                ?20, ?21, ?22
+            )
+            "#,
+        )
+        .bind(event.timestamp.to_rfc3339())
+        .bind(event.ingest_time.to_rfc3339())
+        .bind(event.source_type.as_str())
+        .bind(&event.host_name)
+        .bind(event.host_ip.map(|ip| ip.to_string()))
+        .bind(&event.app)
+        .bind(event.category.as_str())
+        .bind(&event.action)
+        .bind(event.outcome.as_str())
+        .bind(event.src_ip.map(|ip| ip.to_string()))
+        .bind(event.src_port.map(i64::from))
+        .bind(event.dst_ip.map(|ip| ip.to_string()))
+        .bind(event.dst_port.map(i64::from))
+        .bind(&event.protocol)
+        .bind(&event.service)
+        .bind(&event.user_name)
+        .bind(&event.http_method)
+        .bind(&event.http_path)
+        .bind(event.http_status.map(i64::from))
+        .bind(&event.user_agent)
+        .bind(&event.message)
+        .bind(&event.raw)
+        .execute(&self.pool)
+        .await?;
+        Ok(res.last_insert_rowid())
+    }
+
+    pub async fn insert_alert(&self, alert: &Alert) -> Result<i64, StoreError> {
+        let samples_json = serde_json::to_string(&alert.samples)?;
+        let mitre = alert.mitre.join(",");
+        let res = sqlx::query(
+            r#"
+            INSERT INTO alerts (
+                created_at, rule_id, rule_name, severity, mitre,
+                group_key, event_count, first_seen, last_seen, summary, samples_json
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+            "#,
+        )
+        .bind(alert.created_at.to_rfc3339())
+        .bind(&alert.rule_id)
+        .bind(&alert.rule_name)
+        .bind(alert.severity.as_str())
+        .bind(mitre)
+        .bind(alert.group_key())
+        .bind(alert.event_count as i64)
+        .bind(alert.first_seen.to_rfc3339())
+        .bind(alert.last_seen.to_rfc3339())
+        .bind(&alert.summary)
+        .bind(samples_json)
+        .execute(&self.pool)
+        .await?;
+        Ok(res.last_insert_rowid())
+    }
+
+    pub async fn search_events(&self, q: &EventQuery) -> Result<Vec<StoredEvent>, StoreError> {
+        let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(
+            "SELECT id, timestamp, source_type, host_name, category, outcome, src_ip, user_name, message, raw FROM events WHERE 1=1",
+        );
+
+        if let Some(src) = &q.source_type {
+            qb.push(" AND source_type = ").push_bind(src.to_ascii_lowercase());
+        }
+        if let Some(cat) = &q.category {
+            qb.push(" AND category = ").push_bind(cat.to_ascii_lowercase());
+        }
+        if let Some(ip) = &q.src_ip {
+            qb.push(" AND src_ip = ").push_bind(ip);
+        }
+        if let Some(text) = &q.contains {
+            let pattern = format!("%{text}%");
+            qb.push(" AND (message LIKE ")
+                .push_bind(pattern.clone())
+                .push(" OR raw LIKE ")
+                .push_bind(pattern)
+                .push(")");
+        }
+
+        let limit = if q.limit <= 0 { 50 } else { q.limit.min(500) };
+        qb.push(" ORDER BY id DESC LIMIT ").push_bind(limit);
+
+        let rows = qb.build().fetch_all(&self.pool).await?;
+        Ok(rows
+            .into_iter()
+            .map(|r| StoredEvent {
+                id: r.get("id"),
+                timestamp: r.get("timestamp"),
+                source_type: r.get("source_type"),
+                host_name: r.get("host_name"),
+                category: r.get("category"),
+                outcome: r.get("outcome"),
+                src_ip: r.get("src_ip"),
+                user_name: r.get("user_name"),
+                message: r.get("message"),
+                raw: r.get("raw"),
+            })
+            .collect())
+    }
+
+    pub async fn list_alerts(
+        &self,
+        severity: Option<Severity>,
+        limit: i64,
+    ) -> Result<Vec<StoredAlert>, StoreError> {
+        let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(
+            "SELECT id, created_at, rule_id, rule_name, severity, mitre, group_key, event_count, summary FROM alerts WHERE 1=1",
+        );
+        if let Some(sev) = severity {
+            qb.push(" AND severity = ").push_bind(sev.as_str());
+        }
+        let limit = if limit <= 0 { 50 } else { limit.min(500) };
+        qb.push(" ORDER BY id DESC LIMIT ").push_bind(limit);
+
+        let rows = qb.build().fetch_all(&self.pool).await?;
+        Ok(rows
+            .into_iter()
+            .map(|r| StoredAlert {
+                id: r.get("id"),
+                created_at: r.get("created_at"),
+                rule_id: r.get("rule_id"),
+                rule_name: r.get("rule_name"),
+                severity: r.get("severity"),
+                mitre: r.get("mitre"),
+                group_key: r.get("group_key"),
+                event_count: r.get("event_count"),
+                summary: r.get("summary"),
+            })
+            .collect())
+    }
+
+    pub async fn stats(&self) -> Result<StoreStats, StoreError> {
+        let total_events: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM events")
+            .fetch_one(&self.pool)
+            .await?;
+        let total_alerts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM alerts")
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(StoreStats {
+            total_events,
+            total_alerts,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pantau_core::{RawLog, SourceType};
+
+    #[tokio::test]
+    async fn inserts_and_queries_events() {
+        let store = Store::open_in_memory().await.unwrap();
+        let mut ev = Event::from_raw(&RawLog::new(None, "Failed password for root"));
+        ev.source_type = SourceType::Linux;
+        ev.src_ip = Some("203.0.113.7".parse().unwrap());
+
+        store.insert_event(&ev).await.unwrap();
+        let found = store
+            .search_events(&EventQuery {
+                src_ip: Some("203.0.113.7".to_string()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].source_type, "linux");
+    }
+}

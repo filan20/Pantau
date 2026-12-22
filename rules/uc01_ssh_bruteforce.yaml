@@ -1,0 +1,18 @@
+id: UC-01
+name: SSH Brute Force
+description: Multiple failed SSH authentication attempts from the same source IP within 5 minutes.
+severity: high
+mitre:
+  - T1110
+type: threshold
+group_by:
+  - src.ip
+  - host.name
+threshold: 5
+window: 5m
+cooldown: 10m
+filter:
+  source.type: linux
+  event.category: authentication
+  service.name: ssh
+  event.outcome: failure

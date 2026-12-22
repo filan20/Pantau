@@ -1,0 +1,16 @@
+[package]
+name = "pantau-alert"
+description = "Alert formatting and Telegram notification delivery for Pantau"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+pantau-core.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tracing.workspace = true

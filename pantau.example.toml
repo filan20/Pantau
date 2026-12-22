@@ -1,0 +1,18 @@
+# Pantau Mini SIEM configuration
+
+rules_dir = "rules"
+
+[storage]
+sqlite_path = "data/pantau.db"
+
+[collector]
+udp_bind = "0.0.0.0:1514"
+tcp_bind = "0.0.0.0:1514"
+queue_capacity = 10000
+
+[telegram]
+# Can also be set via PANTAU_TELEGRAM_TOKEN and PANTAU_TELEGRAM_CHAT_ID
+enabled = false
+bot_token = ""
+chat_id = ""
+min_severity = "medium"

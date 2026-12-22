@@ -1,0 +1,17 @@
+id: UC-04
+name: Network Device Configuration Change
+description: Configuration change detected on a Cisco or MikroTik device.
+severity: medium
+mitre:
+  - T1562
+type: match
+group_by:
+  - host.name
+  - user.name
+cooldown: 5m
+filter:
+  source.type:
+    - cisco
+    - mikrotik
+  event.category: configuration
+  event.action: config_change

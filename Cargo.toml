@@ -1,0 +1,41 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "pantau"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+authors = ["Filan Firmansyah <filanfirmansyah20@gmail.com>"]
+repository = "https://github.com/filan20/pantau"
+rust-version = "1.88"
+
+[workspace.dependencies]
+pantau-core = { path = "crates/pantau-core" }
+pantau-parser = { path = "crates/pantau-parser" }
+pantau-detect = { path = "crates/pantau-detect" }
+pantau-store = { path = "crates/pantau-store" }
+pantau-collector = { path = "crates/pantau-collector" }
+pantau-alert = { path = "crates/pantau-alert" }
+
+anyhow = "1"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive"] }
+humantime-serde = "1"
+ipnet = "2"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite"] }
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

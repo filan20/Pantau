@@ -1,0 +1,18 @@
+id: UC-03
+name: MikroTik Admin Brute Force
+description: Repeated MikroTik login failures via Winbox, SSH, WebFig or API.
+severity: high
+mitre:
+  - T1110
+  - T1078
+type: threshold
+group_by:
+  - src.ip
+  - host.name
+threshold: 5
+window: 5m
+cooldown: 10m
+filter:
+  source.type: mikrotik
+  event.category: authentication
+  event.outcome: failure

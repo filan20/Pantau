@@ -1,0 +1,13 @@
+[package]
+name = "pantau-core"
+description = "Core event and alert types for Pantau"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+chrono.workspace = true
+serde.workspace = true

@@ -1,0 +1,13 @@
+id: UC-06
+name: Web Attack (SQLi, XSS or Path Traversal)
+description: Suspicious SQL injection, XSS or directory traversal payload in HTTP request path.
+severity: high
+mitre:
+  - T1190
+type: match
+group_by:
+  - src.ip
+cooldown: 5m
+filter:
+  source.type: web
+  http.path.decoded|regex: "(?i)(union\\s+select|'\\s*or\\s*['0-9]+\\s*=\\s*['0-9]+|\\.\\./\\.\\./|/etc/passwd|<script)"

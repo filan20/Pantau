@@ -1,0 +1,14 @@
+[package]
+name = "pantau-parser"
+description = "Log parsers and normalizers for Pantau"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+chrono.workspace = true
+pantau-core.workspace = true
+regex.workspace = true
