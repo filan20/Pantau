@@ -145,13 +145,6 @@ pantau/
 └── pantau.example.toml    # Sample configuration
 ```
 
-## Roadmap
-
-- [x] **Phase 1:** Syslog UDP/TCP collectors, core parsers, SQLite store, match/threshold YAML rules, Telegram alerts and CLI search/replay.
-- [x] **Phase 2:** Sequence, distinct and heartbeat correlation, asset and threat intel enrichment, weighted risk scoring and Axum REST API.
-- [x] **Phase 3:** Guardrailed MikroTik auto-block with approval workflow, case management, SLA tracking, audit trail and embedded SOC web dashboard.
-- [x] **Phase 4:** Tamper-evident SHA-256 hash-chain archive (`verify-archive`), Prometheus `/metrics`, Docker attack lab and GitHub Actions CI.
-
 ## License
 
 MIT
