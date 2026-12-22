@@ -1,151 +1,197 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" class="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Pantau SOC Dashboard</title>
+  <title>Pantau | SOC Operations Console</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', 'sans-serif'],
+            mono: ['JetBrains Mono', 'ui-monospace', 'monospace'],
+          }
+        }
+      }
+    };
+  </script>
   <style>
-    :root {
-      --bg: #0f172a;
-      --panel: #1e293b;
-      --border: #334155;
-      --text: #e2e8f0;
-      --muted: #94a3b8;
-      --accent: #38bdf8;
-      --crit: #ef4444;
-      --high: #f97316;
-      --med: #eab308;
-      --low: #3b82f6;
-      --ok: #22c55e;
-    }
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body {
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: var(--bg);
-      color: var(--text);
-      padding: 20px;
-      line-height: 1.45;
-    }
-    header {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      margin-bottom: 20px;
-      border-bottom: 1px solid var(--border);
-      padding-bottom: 12px;
-    }
-    header h1 { font-size: 1.35rem; letter-spacing: 0.02em; }
-    header span { color: var(--muted); font-size: 0.85rem; }
-    button {
-      background: var(--panel);
-      color: var(--text);
-      border: 1px solid var(--border);
-      padding: 6px 12px;
-      border-radius: 6px;
-      cursor: pointer;
-      font-size: 0.82rem;
-    }
-    button:hover { border-color: var(--accent); color: var(--accent); }
-    button.approve { background: #14532d; border-color: var(--ok); color: #dcfce7; }
-    button.reject { background: #7f1d1d; border-color: var(--crit); color: #fee2e2; }
-    .kpis {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-      gap: 12px;
-      margin-bottom: 20px;
-    }
-    .kpi {
-      background: var(--panel);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 14px;
-    }
-    .kpi .label { color: var(--muted); font-size: 0.78rem; text-transform: uppercase; }
-    .kpi .val { font-size: 1.6rem; font-weight: 700; margin-top: 4px; }
-    .tabs { display: flex; gap: 8px; margin-bottom: 14px; flex-wrap: wrap; }
-    .tabs button.active { background: var(--accent); color: #0f172a; border-color: var(--accent); font-weight: 600; }
-    .card {
-      background: var(--panel);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 14px;
-      overflow-x: auto;
-    }
-    table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
-    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
-    th { color: var(--muted); font-weight: 600; font-size: 0.75rem; text-transform: uppercase; }
-    .badge {
-      display: inline-block;
-      padding: 2px 7px;
-      border-radius: 4px;
-      font-size: 0.72rem;
-      font-weight: 700;
-      text-transform: uppercase;
-    }
-    .sev-critical { background: rgba(239,68,68,.2); color: #fca5a5; }
-    .sev-high { background: rgba(249,115,22,.2); color: #fdba74; }
-    .sev-medium { background: rgba(234,179,8,.2); color: #fde047; }
-    .sev-low { background: rgba(59,130,246,.2); color: #93c5fd; }
-    .search-bar { display: flex; gap: 8px; margin-bottom: 12px; }
-    input, select {
-      background: var(--bg);
-      color: var(--text);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 6px 10px;
-      font-size: 0.85rem;
-    }
-    .empty { color: var(--muted); padding: 20px; text-align: center; }
-    .hidden { display: none; }
+    body { background-color: #070d19; }
+    .glass { background: rgba(15, 23, 42, 0.78); backdrop-filter: blur(12px); }
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-track { background: #0b1324; }
+    ::-webkit-scrollbar-thumb { background: #26344d; border-radius: 4px; }
   </style>
 </head>
-<body>
-  <header>
-    <div>
-      <h1>Pantau Mini SIEM</h1>
-      <span>Security Operations &amp; Active Response Console</span>
+<body class="text-slate-200 font-sans antialiased min-h-screen selection:bg-sky-500/30">
+  <!-- Top Header -->
+  <header class="sticky top-0 z-30 glass border-b border-slate-800/80">
+    <div class="max-w-[1440px] mx-auto px-6 py-3.5 flex items-center justify-between gap-4">
+      <div class="flex items-center gap-3.5">
+        <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-sky-500/20 to-indigo-500/20 border border-sky-500/30 flex items-center justify-center text-sky-400 shadow-lg shadow-sky-950/50">
+          <i data-lucide="shield-alert" class="w-5 h-5"></i>
+        </div>
+        <div>
+          <div class="flex items-center gap-2.5">
+            <h1 class="text-lg font-bold tracking-tight text-white">Pantau Mini SIEM</h1>
+            <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+              <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+              LIVE
+            </span>
+          </div>
+          <p class="text-xs text-slate-400">Security Operations, Active Response &amp; Audit Console</p>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-2.5">
+        <a href="/metrics" target="_blank" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-700/80 transition">
+          <i data-lucide="bar-chart-3" class="w-3.5 h-3.5 text-sky-400"></i>
+          /metrics
+        </a>
+        <button onclick="refreshAll()" class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 shadow-sm shadow-sky-500/20 transition cursor-pointer">
+          <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+          Refresh
+        </button>
+      </div>
     </div>
-    <button onclick="refreshAll()">Refresh</button>
   </header>
 
-  <section class="kpis" id="kpis"></section>
+  <main class="max-w-[1440px] mx-auto px-6 py-6 space-y-6">
+    <!-- KPI Grid -->
+    <section id="kpis" class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3.5"></section>
 
-  <nav class="tabs">
-    <button class="active" data-tab="alerts" onclick="switchTab('alerts', this)">Alerts</button>
-    <button data-tab="actions" onclick="switchTab('actions', this)">Response Approvals</button>
-    <button data-tab="cases" onclick="switchTab('cases', this)">Cases &amp; SLA</button>
-    <button data-tab="events" onclick="switchTab('events', this)">Events</button>
-    <button data-tab="rules" onclick="switchTab('rules', this)">Rules</button>
-    <button data-tab="audit" onclick="switchTab('audit', this)">Audit Log</button>
-  </nav>
+    <!-- Navigation Tabs -->
+    <nav class="flex items-center gap-2 flex-wrap border-b border-slate-800/80 pb-3">
+      <button data-tab="alerts" onclick="switchTab('alerts', this)" class="tab-btn active inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold transition cursor-pointer">
+        <i data-lucide="bell-ring" class="w-3.5 h-3.5"></i>
+        Alerts
+        <span id="badge-alerts" class="px-1.5 py-0.5 rounded-md text-[10px] font-mono bg-slate-800 text-slate-300">0</span>
+      </button>
+      <button data-tab="actions" onclick="switchTab('actions', this)" class="tab-btn inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold transition cursor-pointer">
+        <i data-lucide="shield-ban" class="w-3.5 h-3.5"></i>
+        Response Approvals
+        <span id="badge-actions" class="px-1.5 py-0.5 rounded-md text-[10px] font-mono bg-amber-500/20 text-amber-300">0</span>
+      </button>
+      <button data-tab="cases" onclick="switchTab('cases', this)" class="tab-btn inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold transition cursor-pointer">
+        <i data-lucide="briefcase" class="w-3.5 h-3.5"></i>
+        Cases &amp; SLA
+        <span id="badge-cases" class="px-1.5 py-0.5 rounded-md text-[10px] font-mono bg-slate-800 text-slate-300">0</span>
+      </button>
+      <button data-tab="events" onclick="switchTab('events', this)" class="tab-btn inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold transition cursor-pointer">
+        <i data-lucide="terminal" class="w-3.5 h-3.5"></i>
+        Events
+      </button>
+      <button data-tab="rules" onclick="switchTab('rules', this)" class="tab-btn inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold transition cursor-pointer">
+        <i data-lucide="file-code-2" class="w-3.5 h-3.5"></i>
+        Rules
+      </button>
+      <button data-tab="audit" onclick="switchTab('audit', this)" class="tab-btn inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold transition cursor-pointer">
+        <i data-lucide="scroll-text" class="w-3.5 h-3.5"></i>
+        Audit Log
+      </button>
+    </nav>
 
-  <section class="card" id="tab-alerts"></section>
-  <section class="card hidden" id="tab-actions"></section>
-  <section class="card hidden" id="tab-cases"></section>
-  <section class="card hidden" id="tab-events">
-    <div class="search-bar">
-      <input id="ev-q" placeholder="Filter text or IP..." />
-      <select id="ev-src">
-        <option value="">All sources</option>
-        <option value="linux">linux</option>
-        <option value="mikrotik">mikrotik</option>
-        <option value="cisco">cisco</option>
-        <option value="web">web</option>
-      </select>
-      <button onclick="loadEvents()">Search</button>
-    </div>
-    <div id="events-table"></div>
-  </section>
-  <section class="card hidden" id="tab-rules"></section>
-  <section class="card hidden" id="tab-audit"></section>
+    <!-- Tab Panels -->
+    <section id="tab-alerts" class="bg-slate-900/70 border border-slate-800/90 rounded-xl overflow-hidden shadow-xl shadow-black/20"></section>
+    <section id="tab-actions" class="hidden bg-slate-900/70 border border-slate-800/90 rounded-xl overflow-hidden shadow-xl shadow-black/20"></section>
+    <section id="tab-cases" class="hidden bg-slate-900/70 border border-slate-800/90 rounded-xl overflow-hidden shadow-xl shadow-black/20"></section>
+
+    <section id="tab-events" class="hidden bg-slate-900/70 border border-slate-800/90 rounded-xl p-4 shadow-xl shadow-black/20 space-y-4">
+      <div class="flex flex-wrap items-center gap-2.5">
+        <div class="relative flex-1 min-w-[240px]">
+          <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3 top-2.5"></i>
+          <input id="ev-q" placeholder="Filter message, username or IP..." class="w-full pl-9 pr-3 py-2 rounded-lg bg-slate-950 border border-slate-700/80 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-sky-500" />
+        </div>
+        <select id="ev-src" class="px-3 py-2 rounded-lg bg-slate-950 border border-slate-700/80 text-xs text-slate-200 focus:outline-none focus:border-sky-500">
+          <option value="">All sources</option>
+          <option value="linux">linux</option>
+          <option value="mikrotik">mikrotik</option>
+          <option value="cisco">cisco</option>
+          <option value="web">web</option>
+        </select>
+        <button onclick="loadEvents()" class="px-4 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-semibold transition cursor-pointer">
+          Search
+        </button>
+      </div>
+      <div id="events-table" class="overflow-x-auto"></div>
+    </section>
+
+    <section id="tab-rules" class="hidden bg-slate-900/70 border border-slate-800/90 rounded-xl overflow-hidden shadow-xl shadow-black/20"></section>
+    <section id="tab-audit" class="hidden bg-slate-900/70 border border-slate-800/90 rounded-xl overflow-hidden shadow-xl shadow-black/20"></section>
+  </main>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="fixed bottom-5 right-5 z-50 hidden items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 border border-sky-500/40 text-xs font-medium text-sky-200 shadow-2xl"></div>
 
   <script>
     const esc = (s) => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-    const sevBadge = (s) => `<span class="badge sev-${esc(s)}">${esc(s)}</span>`;
+
+    const SEV_STYLES = {
+      critical: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
+      high:     'bg-orange-500/15 text-orange-300 border-orange-500/30',
+      medium:   'bg-amber-500/15 text-amber-300 border-amber-500/30',
+      low:      'bg-sky-500/15 text-sky-300 border-sky-500/30',
+    };
+
+    const STATUS_STYLES = {
+      pending_approval:     'bg-amber-500/15 text-amber-300 border-amber-500/30',
+      executed:             'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+      rejected:             'bg-slate-700/50 text-slate-300 border-slate-600/50',
+      blocked_by_guardrail: 'bg-violet-500/15 text-violet-300 border-violet-500/30',
+      failed:               'bg-rose-500/15 text-rose-300 border-rose-500/30',
+      new:                  'bg-rose-500/15 text-rose-300 border-rose-500/30',
+      triaged:              'bg-amber-500/15 text-amber-300 border-amber-500/30',
+      in_progress:          'bg-sky-500/15 text-sky-300 border-sky-500/30',
+      contained:            'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+      resolved:             'bg-teal-500/15 text-teal-300 border-teal-500/30',
+      closed:               'bg-slate-700/50 text-slate-300 border-slate-600/50',
+      false_positive:       'bg-slate-700/50 text-slate-400 border-slate-600/50',
+    };
+
+    const sevBadge = (s) => `<span class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold uppercase border ${SEV_STYLES[s] || SEV_STYLES.low}">${esc(s)}</span>`;
+    const statusBadge = (s) => `<span class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold font-mono border ${STATUS_STYLES[s] || 'bg-slate-800 text-slate-300 border-slate-700'}">${esc(s)}</span>`;
+
+    const riskBar = (score) => {
+      const color = score >= 90 ? 'bg-rose-500' : score >= 70 ? 'bg-orange-500' : score >= 50 ? 'bg-amber-400' : 'bg-sky-400';
+      return `<div class="flex items-center gap-2 min-w-[92px]">
+        <div class="w-14 h-1.5 rounded-full bg-slate-800 overflow-hidden"><div class="h-full ${color}" style="width:${Math.min(100, score)}%"></div></div>
+        <span class="font-mono text-xs text-slate-300">${score}</span>
+      </div>`;
+    };
+
+    const mitreChips = (m) => !m ? '-' : m.split(',').map(t => `<span class="inline-block px-1.5 py-0.5 mr-1 rounded bg-slate-800/90 border border-slate-700/80 font-mono text-[11px] text-sky-300">${esc(t.trim())}</span>`).join('');
+    const shortTs = (ts) => esc(String(ts || '').replace('T', ' ').slice(0, 19)) + 'Z';
+
+    function showToast(msg) {
+      const t = document.getElementById('toast');
+      t.textContent = msg;
+      t.classList.remove('hidden');
+      t.classList.add('flex');
+      clearTimeout(window._toastTimer);
+      window._toastTimer = setTimeout(() => { t.classList.add('hidden'); t.classList.remove('flex'); }, 3200);
+    }
+
+    function applyTabStyles() {
+      document.querySelectorAll('.tab-btn').forEach(b => {
+        if (b.classList.contains('active')) {
+          b.className = 'tab-btn active inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold bg-sky-500/15 text-sky-300 border border-sky-500/40 transition cursor-pointer';
+        } else {
+          b.className = 'tab-btn inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold bg-slate-900/60 text-slate-400 hover:text-slate-200 border border-slate-800 hover:border-slate-700 transition cursor-pointer';
+        }
+      });
+    }
 
     function switchTab(name, btn) {
-      document.querySelectorAll('.tabs button').forEach(b => b.classList.remove('active'));
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
       btn.classList.add('active');
+      applyTabStyles();
       ['alerts','actions','cases','events','rules','audit'].forEach(t => {
         document.getElementById('tab-' + t).classList.toggle('hidden', t !== name);
       });
@@ -153,31 +199,52 @@
 
     async function loadReport() {
       const r = await (await fetch('/api/v1/report/summary')).json();
-      document.getElementById('kpis').innerHTML = [
-        ['Total Events', r.total_events],
-        ['Total Alerts', r.total_alerts],
-        ['Open Cases', r.open_cases],
-        ['SLA Overdue', r.overdue_sla_cases],
-        ['Pending Approvals', r.pending_actions],
-        ['Executed Blocks', r.executed_blocks],
-      ].map(([l, v]) => `<div class="kpi"><div class="label">${l}</div><div class="val">${v}</div></div>`).join('');
+      document.getElementById('badge-alerts').textContent = r.total_alerts;
+      document.getElementById('badge-actions').textContent = r.pending_actions;
+      document.getElementById('badge-cases').textContent = r.open_cases;
+
+      const cards = [
+        ['Total Events',      r.total_events,      'activity',        'text-sky-400',     'border-sky-500/20'],
+        ['Total Alerts',      r.total_alerts,      'bell-ring',       'text-amber-400',   'border-amber-500/20'],
+        ['Open Cases',        r.open_cases,        'briefcase',       'text-violet-400',  'border-violet-500/20'],
+        ['SLA Overdue',       r.overdue_sla_cases, 'clock-alert',     r.overdue_sla_cases > 0 ? 'text-rose-400' : 'text-emerald-400', r.overdue_sla_cases > 0 ? 'border-rose-500/30' : 'border-emerald-500/20'],
+        ['Pending Approvals', r.pending_actions,   'shield-question', 'text-orange-400',  'border-orange-500/20'],
+        ['Executed Blocks',   r.executed_blocks,   'shield-check',    'text-emerald-400', 'border-emerald-500/20'],
+      ];
+
+      document.getElementById('kpis').innerHTML = cards.map(([label, val, icon, color, border]) => `
+        <div class="bg-slate-900/75 border ${border} rounded-xl p-4 shadow-lg shadow-black/20 hover:bg-slate-900 transition">
+          <div class="flex items-center justify-between">
+            <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">${label}</span>
+            <i data-lucide="${icon}" class="w-4 h-4 ${color}"></i>
+          </div>
+          <div class="mt-2 text-2xl font-bold font-mono text-white">${val}</div>
+        </div>
+      `).join('');
     }
 
     async function loadAlerts() {
       const { alerts } = await (await fetch('/api/v1/alerts?limit=50')).json();
       const el = document.getElementById('tab-alerts');
-      if (!alerts.length) { el.innerHTML = '<div class="empty">No alerts yet.</div>'; return; }
-      el.innerHTML = `<table><thead><tr><th>ID</th><th>Severity</th><th>Risk</th><th>Rule</th><th>Group</th><th>MITRE</th><th>Count</th><th>Action</th></tr></thead><tbody>` +
-        alerts.map(a => `<tr>
-          <td>#${a.id}</td>
-          <td>${sevBadge(a.severity)}</td>
-          <td>${a.risk_score}/100</td>
-          <td><b>${esc(a.rule_id)}</b> ${esc(a.rule_name)}</td>
-          <td><code>${esc(a.group_key)}</code></td>
-          <td>${esc(a.mitre)}</td>
-          <td>${a.event_count}</td>
-          <td><button onclick="openCaseFromAlert(${a.id}, '${esc(a.rule_id)}: ${esc(a.rule_name)}', '${esc(a.severity)}')">Create Case</button></td>
-        </tr>`).join('') + `</tbody></table>`;
+      if (!alerts.length) { el.innerHTML = '<div class="p-10 text-center text-sm text-slate-400">No alerts yet.</div>'; return; }
+      el.innerHTML = `<div class="overflow-x-auto"><table class="w-full text-left border-collapse text-xs">
+        <thead class="bg-slate-950/70 text-[11px] uppercase tracking-wider text-slate-400 border-b border-slate-800">
+          <tr><th class="px-4 py-3">ID</th><th class="px-4 py-3">Severity</th><th class="px-4 py-3">Risk</th><th class="px-4 py-3">Rule</th><th class="px-4 py-3">Entity / Group</th><th class="px-4 py-3">MITRE</th><th class="px-4 py-3">Hits</th><th class="px-4 py-3 text-right">Action</th></tr>
+        </thead><tbody class="divide-y divide-slate-800/70">` +
+        alerts.map(a => `<tr class="hover:bg-slate-800/40 transition">
+          <td class="px-4 py-3 font-mono text-slate-400">#${a.id}</td>
+          <td class="px-4 py-3">${sevBadge(a.severity)}</td>
+          <td class="px-4 py-3">${riskBar(a.risk_score)}</td>
+          <td class="px-4 py-3"><span class="font-mono font-semibold text-white">${esc(a.rule_id)}</span> <span class="text-slate-300">${esc(a.rule_name)}</span></td>
+          <td class="px-4 py-3 font-mono text-[11px] text-slate-300">${esc(a.group_key)}</td>
+          <td class="px-4 py-3">${mitreChips(a.mitre)}</td>
+          <td class="px-4 py-3 font-mono text-slate-300">${a.event_count}</td>
+          <td class="px-4 py-3 text-right">
+            <button onclick="openCaseFromAlert(${a.id}, '${esc(a.rule_id)}: ${esc(a.rule_name)}', '${esc(a.severity)}')" class="px-2.5 py-1 rounded-md bg-slate-800 hover:bg-sky-500/20 text-sky-300 border border-slate-700 hover:border-sky-500/40 text-[11px] font-medium transition cursor-pointer">
+              + Case
+            </button>
+          </td>
+        </tr>`).join('') + `</tbody></table></div>`;
     }
 
     async function openCaseFromAlert(alertId, title, severity) {
@@ -186,25 +253,30 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ title, severity, alert_id: alertId })
       });
+      showToast('Incident case created from alert #' + alertId);
       refreshAll();
     }
 
     async function loadActions() {
       const { actions } = await (await fetch('/api/v1/actions?limit=50')).json();
       const el = document.getElementById('tab-actions');
-      if (!actions.length) { el.innerHTML = '<div class="empty">No active response actions queued.</div>'; return; }
-      el.innerHTML = `<table><thead><tr><th>ID</th><th>Target IP</th><th>Device</th><th>TTL</th><th>Status</th><th>Reason</th><th>Decision</th></tr></thead><tbody>` +
-        actions.map(a => `<tr>
-          <td>#${a.id}</td>
-          <td><code>${esc(a.target_ip)}</code></td>
-          <td>${esc(a.target_device)}</td>
-          <td>${Math.round(a.ttl_secs / 3600)}h</td>
-          <td><b>${esc(a.status)}</b></td>
-          <td>${esc(a.reason)}</td>
-          <td>${a.status === 'pending_approval'
-            ? `<button class="approve" onclick="decideAction(${a.id}, 'approve')">Approve</button> <button class="reject" onclick="decideAction(${a.id}, 'reject')">Reject</button>`
-            : esc(a.decided_by || '-')}</td>
-        </tr>`).join('') + `</tbody></table>`;
+      if (!actions.length) { el.innerHTML = '<div class="p-10 text-center text-sm text-slate-400">No active response actions queued.</div>'; return; }
+      el.innerHTML = `<div class="overflow-x-auto"><table class="w-full text-left border-collapse text-xs">
+        <thead class="bg-slate-950/70 text-[11px] uppercase tracking-wider text-slate-400 border-b border-slate-800">
+          <tr><th class="px-4 py-3">ID</th><th class="px-4 py-3">Target IP</th><th class="px-4 py-3">Target Router</th><th class="px-4 py-3">TTL</th><th class="px-4 py-3">Status</th><th class="px-4 py-3">Context / Result</th><th class="px-4 py-3 text-right">Decision</th></tr>
+        </thead><tbody class="divide-y divide-slate-800/70">` +
+        actions.map(a => `<tr class="hover:bg-slate-800/40 transition">
+          <td class="px-4 py-3 font-mono text-slate-400">#${a.id}</td>
+          <td class="px-4 py-3 font-mono font-semibold text-amber-300">${esc(a.target_ip)}</td>
+          <td class="px-4 py-3 font-mono text-slate-300">${esc(a.target_device)}</td>
+          <td class="px-4 py-3 font-mono text-slate-300">${Math.round(a.ttl_secs / 3600)}h</td>
+          <td class="px-4 py-3">${statusBadge(a.status)}</td>
+          <td class="px-4 py-3 text-slate-300 max-w-md truncate" title="${esc(a.reason)}">${esc(a.reason)}</td>
+          <td class="px-4 py-3 text-right whitespace-nowrap">${a.status === 'pending_approval'
+            ? `<button onclick="decideAction(${a.id}, 'approve')" class="px-2.5 py-1 mr-1 rounded-md bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/40 text-[11px] font-semibold transition cursor-pointer">Approve</button>
+               <button onclick="decideAction(${a.id}, 'reject')" class="px-2.5 py-1 rounded-md bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 border border-rose-500/40 text-[11px] font-semibold transition cursor-pointer">Reject</button>`
+            : `<span class="font-mono text-[11px] text-slate-400">${esc(a.decided_by || '-')}</span>`}</td>
+        </tr>`).join('') + `</tbody></table></div>`;
     }
 
     async function decideAction(id, verb) {
@@ -213,27 +285,31 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ actor: 'dashboard-operator' })
       });
+      showToast(`Action #${id} ${verb === 'approve' ? 'approved & executed' : 'rejected'}`);
       refreshAll();
     }
 
     async function loadCases() {
       const { cases } = await (await fetch('/api/v1/cases?limit=50')).json();
       const el = document.getElementById('tab-cases');
-      if (!cases.length) { el.innerHTML = '<div class="empty">No cases created yet.</div>'; return; }
-      el.innerHTML = `<table><thead><tr><th>ID</th><th>Severity</th><th>Title</th><th>Status</th><th>SLA Ack Due</th><th>Update</th></tr></thead><tbody>` +
-        cases.map(c => `<tr>
-          <td>#${c.id}</td>
-          <td>${sevBadge(c.severity)}</td>
-          <td>${esc(c.title)}</td>
-          <td><b>${esc(c.status)}</b></td>
-          <td>${esc(c.sla_ack_due)}</td>
-          <td>
-            <select onchange="updateCaseStatus(${c.id}, this.value)">
+      if (!cases.length) { el.innerHTML = '<div class="p-10 text-center text-sm text-slate-400">No incident cases created yet.</div>'; return; }
+      el.innerHTML = `<div class="overflow-x-auto"><table class="w-full text-left border-collapse text-xs">
+        <thead class="bg-slate-950/70 text-[11px] uppercase tracking-wider text-slate-400 border-b border-slate-800">
+          <tr><th class="px-4 py-3">ID</th><th class="px-4 py-3">Severity</th><th class="px-4 py-3">Incident Title</th><th class="px-4 py-3">Status</th><th class="px-4 py-3">SLA Ack Due</th><th class="px-4 py-3 text-right">Workflow</th></tr>
+        </thead><tbody class="divide-y divide-slate-800/70">` +
+        cases.map(c => `<tr class="hover:bg-slate-800/40 transition">
+          <td class="px-4 py-3 font-mono text-slate-400">#${c.id}</td>
+          <td class="px-4 py-3">${sevBadge(c.severity)}</td>
+          <td class="px-4 py-3 font-medium text-white">${esc(c.title)}</td>
+          <td class="px-4 py-3">${statusBadge(c.status)}</td>
+          <td class="px-4 py-3 font-mono text-[11px] text-slate-300">${shortTs(c.sla_ack_due)}</td>
+          <td class="px-4 py-3 text-right">
+            <select onchange="updateCaseStatus(${c.id}, this.value)" class="px-2.5 py-1 rounded-md bg-slate-950 border border-slate-700 text-xs text-slate-200 focus:outline-none focus:border-sky-500">
               ${['new','triaged','in_progress','contained','resolved','closed','false_positive']
                 .map(s => `<option value="${s}" ${c.status === s ? 'selected' : ''}>${s}</option>`).join('')}
             </select>
           </td>
-        </tr>`).join('') + `</tbody></table>`;
+        </tr>`).join('') + `</tbody></table></div>`;
     }
 
     async function updateCaseStatus(id, status) {
@@ -242,6 +318,7 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ status })
       });
+      showToast(`Case #${id} updated to ${status}`);
       refreshAll();
     }
 
@@ -253,48 +330,60 @@
       if (src) params.set('source', src);
       const { events } = await (await fetch('/api/v1/events?' + params)).json();
       const el = document.getElementById('events-table');
-      if (!events.length) { el.innerHTML = '<div class="empty">No matching events.</div>'; return; }
-      el.innerHTML = `<table><thead><tr><th>ID</th><th>Timestamp</th><th>Source</th><th>Category</th><th>Src IP</th><th>Message</th></tr></thead><tbody>` +
-        events.map(e => `<tr>
-          <td>#${e.id}</td>
-          <td>${esc(e.timestamp)}</td>
-          <td>${esc(e.source_type)}</td>
-          <td>${esc(e.category)}</td>
-          <td><code>${esc(e.src_ip || '-')}</code></td>
-          <td>${esc(e.message)}</td>
+      if (!events.length) { el.innerHTML = '<div class="p-8 text-center text-sm text-slate-400">No matching events.</div>'; return; }
+      el.innerHTML = `<table class="w-full text-left border-collapse text-xs">
+        <thead class="bg-slate-950/70 text-[11px] uppercase tracking-wider text-slate-400 border-b border-slate-800">
+          <tr><th class="px-3 py-2.5">ID</th><th class="px-3 py-2.5">Timestamp</th><th class="px-3 py-2.5">Source</th><th class="px-3 py-2.5">Category</th><th class="px-3 py-2.5">Src IP</th><th class="px-3 py-2.5">Message</th></tr>
+        </thead><tbody class="divide-y divide-slate-800/70">` +
+        events.map(e => `<tr class="hover:bg-slate-800/40">
+          <td class="px-3 py-2.5 font-mono text-slate-400">#${e.id}</td>
+          <td class="px-3 py-2.5 font-mono text-[11px] text-slate-400">${shortTs(e.timestamp)}</td>
+          <td class="px-3 py-2.5"><span class="px-2 py-0.5 rounded bg-slate-800 font-mono text-[11px] text-sky-300">${esc(e.source_type)}</span></td>
+          <td class="px-3 py-2.5 text-slate-300">${esc(e.category)}</td>
+          <td class="px-3 py-2.5 font-mono text-amber-300">${esc(e.src_ip || '-')}</td>
+          <td class="px-3 py-2.5 font-mono text-[11px] text-slate-300 max-w-xl truncate" title="${esc(e.message)}">${esc(e.message)}</td>
         </tr>`).join('') + `</tbody></table>`;
     }
 
     async function loadRules() {
       const { rules } = await (await fetch('/api/v1/rules')).json();
-      document.getElementById('tab-rules').innerHTML = `<table><thead><tr><th>ID</th><th>Severity</th><th>Type</th><th>MITRE</th><th>Name</th></tr></thead><tbody>` +
-        rules.map(r => `<tr>
-          <td><b>${esc(r.id)}</b></td>
-          <td>${sevBadge(r.severity)}</td>
-          <td>${esc(r.rule_type)}</td>
-          <td>${esc(r.mitre.join(', '))}</td>
-          <td>${esc(r.name)}</td>
-        </tr>`).join('') + `</tbody></table>`;
+      document.getElementById('tab-rules').innerHTML = `<div class="overflow-x-auto"><table class="w-full text-left border-collapse text-xs">
+        <thead class="bg-slate-950/70 text-[11px] uppercase tracking-wider text-slate-400 border-b border-slate-800">
+          <tr><th class="px-4 py-3">ID</th><th class="px-4 py-3">Severity</th><th class="px-4 py-3">Type</th><th class="px-4 py-3">MITRE</th><th class="px-4 py-3">Rule Name</th></tr>
+        </thead><tbody class="divide-y divide-slate-800/70">` +
+        rules.map(r => `<tr class="hover:bg-slate-800/40">
+          <td class="px-4 py-3 font-mono font-semibold text-white">${esc(r.id)}</td>
+          <td class="px-4 py-3">${sevBadge(r.severity)}</td>
+          <td class="px-4 py-3"><span class="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono text-[11px] text-slate-300">${esc(r.rule_type)}</span></td>
+          <td class="px-4 py-3">${mitreChips(r.mitre.join(','))}</td>
+          <td class="px-4 py-3 text-slate-200">${esc(r.name)}</td>
+        </tr>`).join('') + `</tbody></table></div>`;
     }
 
     async function loadAudit() {
       const { audit } = await (await fetch('/api/v1/audit?limit=50')).json();
       const el = document.getElementById('tab-audit');
-      if (!audit.length) { el.innerHTML = '<div class="empty">No audit records yet.</div>'; return; }
-      el.innerHTML = `<table><thead><tr><th>ID</th><th>Time</th><th>Actor</th><th>Action</th><th>Target</th><th>Details</th></tr></thead><tbody>` +
-        audit.map(a => `<tr>
-          <td>#${a.id}</td>
-          <td>${esc(a.created_at)}</td>
-          <td>${esc(a.actor)}</td>
-          <td><code>${esc(a.action)}</code></td>
-          <td>${esc(a.target)}</td>
-          <td>${esc(a.details)}</td>
-        </tr>`).join('') + `</tbody></table>`;
+      if (!audit.length) { el.innerHTML = '<div class="p-10 text-center text-sm text-slate-400">No audit records yet.</div>'; return; }
+      el.innerHTML = `<div class="overflow-x-auto"><table class="w-full text-left border-collapse text-xs">
+        <thead class="bg-slate-950/70 text-[11px] uppercase tracking-wider text-slate-400 border-b border-slate-800">
+          <tr><th class="px-4 py-3">ID</th><th class="px-4 py-3">Timestamp</th><th class="px-4 py-3">Actor</th><th class="px-4 py-3">Action</th><th class="px-4 py-3">Target</th><th class="px-4 py-3">Details</th></tr>
+        </thead><tbody class="divide-y divide-slate-800/70">` +
+        audit.map(a => `<tr class="hover:bg-slate-800/40">
+          <td class="px-4 py-3 font-mono text-slate-400">#${a.id}</td>
+          <td class="px-4 py-3 font-mono text-[11px] text-slate-400">${shortTs(a.created_at)}</td>
+          <td class="px-4 py-3 font-mono text-sky-300">${esc(a.actor)}</td>
+          <td class="px-4 py-3"><span class="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono text-[11px] text-emerald-300">${esc(a.action)}</span></td>
+          <td class="px-4 py-3 font-mono text-slate-300">${esc(a.target)}</td>
+          <td class="px-4 py-3 text-slate-300">${esc(a.details)}</td>
+        </tr>`).join('') + `</tbody></table></div>`;
     }
 
     async function refreshAll() {
+      applyTabStyles();
       await Promise.all([loadReport(), loadAlerts(), loadActions(), loadCases(), loadEvents(), loadRules(), loadAudit()]);
+      if (window.lucide) lucide.createIcons();
     }
+
     refreshAll();
   </script>
 </body>
