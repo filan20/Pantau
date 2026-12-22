@@ -73,39 +73,107 @@ flowchart LR
 | `UC-10` | Silent Log Source | Heartbeat | `T1070` | High |
 | `UC-12` | Password Spraying | Distinct (`user.name`) | `T1110.003` | High |
 
-## Quickstart
+## Getting Started
 
-### Option A: One-Command Docker Attack Lab
+### Prerequisites
+
+- **Build from source:** Rust `1.88+` (`rustc` and `cargo`)
+- **Container deployment:** Docker and Docker Compose
+
+### 1. Installation
+
+#### Option A: Build Single Binary from Source
 
 ```bash
-docker compose up --build
+git clone https://github.com/filan20/Pantau.git
+cd Pantau
+cargo build --release --bin pantau
 ```
 
-This starts `pantau` on `http://localhost:8080/` (Syslog UDP/TCP on `1514`) and runs `attack-replayer` to stream `testdata/sample_attack.log` into the SIEM. Open `http://localhost:8080/` to inspect live alerts, open cases, pending MikroTik block approvals and audit records.
-
-### Option B: Local CLI
+The compiled binary is available at `target/release/pantau` (or `target\release\pantau.exe` on Windows). You can also install it into your Cargo `PATH`:
 
 ```bash
-# 1. Validate YAML rules
-cargo run -- rules
+cargo install --path pantau
+```
 
-# 2. Replay sample attack logs with asset & threat intel enrichment
-cargo run -- --assets assets.example.yaml --threat-intel threat_intel.example.txt replay testdata/sample_attack.log --no-notify
+#### Option B: Run with Docker Compose
 
-# 3. Inspect alerts, cases, active response approvals, audit log and executive report
-cargo run -- alerts
-cargo run -- cases
-cargo run -- actions
-cargo run -- approve 1 --actor engineer-l2
-cargo run -- audit
-cargo run -- report
+```bash
+git clone https://github.com/filan20/Pantau.git
+cd Pantau
+docker compose up -d --build
+```
 
-# 4. Verify integrity of the SHA-256 hash-chain archive
-cargo run -- verify-archive
+This starts Pantau on `http://localhost:8080/` (Syslog UDP/TCP on port `1514`) and streams `testdata/sample_attack.log` via the included `attack-replayer` service so you can explore the SOC dashboard immediately.
 
-# 5. Start live collectors, REST API and SOC dashboard
+### 2. Configuration
+
+Copy the example configuration and enrichment files:
+
+```bash
 cp pantau.example.toml pantau.toml
-cargo run -- run
+cp assets.example.yaml assets.yaml
+cp threat_intel.example.txt threat_intel.txt
+```
+
+Edit `pantau.toml` to match your environment:
+
+- **`[collector]`**: set `udp_bind` and `tcp_bind` (default `0.0.0.0:1514`).
+- **`[api]`**: set the SOC dashboard and REST API address (default `127.0.0.1:8080`).
+- **`[responder]`**: choose `mode` (`notify_only`, `approval` or `auto`). Keep `dry_run = true` while testing, then set `mikrotik_url`, `mikrotik_user`, `mikrotik_pass` and `dry_run = false` when connecting to a RouterOS v7 device.
+- **`[telegram]`**: configure `bot_token` and `chat_id` or export `PANTAU_TELEGRAM_TOKEN` and `PANTAU_TELEGRAM_CHAT_ID` as environment variables.
+
+Validate your YAML detection rules before starting:
+
+```bash
+pantau rules
+```
+
+### 3. Connect Log Sources
+
+Forward syslog traffic from your network devices and Linux servers to `<PANTAU_IP>:1514`:
+
+- **MikroTik RouterOS:**
+  ```routeros
+  /system logging action add name=pantau target=remote remote=<PANTAU_IP> remote-port=1514
+  /system logging add topics=system,error,critical action=pantau
+  /system logging add topics=firewall,info action=pantau
+  /system logging add topics=dhcp,warning action=pantau
+  ```
+- **Cisco IOS:**
+  ```text
+  logging host <PANTAU_IP> transport udp port 1514
+  logging trap informational
+  ```
+- **Linux (`rsyslog`):**
+  ```text
+  *.* @<PANTAU_IP>:1514
+  ```
+
+### 4. Run Pantau
+
+```bash
+pantau run
+```
+
+Open `http://127.0.0.1:8080/` in your browser to access the SOC dashboard.
+
+### 5. Common CLI Operations
+
+```bash
+# Offline test using the bundled anonymized attack dataset
+pantau --assets assets.yaml --threat-intel threat_intel.txt replay testdata/sample_attack.log --no-notify
+
+# Inspect alerts, cases, active response queue, audit log and executive summary
+pantau alerts
+pantau cases
+pantau actions
+pantau approve 1 --actor engineer-l2
+pantau audit
+pantau report
+
+# Verify SHA-256 hash-chain integrity of the raw log archive
+pantau verify-archive
 ```
 
 ## REST API & Observability Endpoints
