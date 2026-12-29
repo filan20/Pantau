@@ -127,11 +127,14 @@ enum Command {
         /// Path to the JSONL archive file (defaults to configured storage.archive_path).
         path: Option<PathBuf>,
     },
-    /// Benchmark in-memory parser, enrichment and detection throughput.
+    /// Benchmark parser, enrichment and detection throughput (optionally with SQLite + archive).
     Bench {
         /// Total number of mixed log events to process.
         #[arg(short, long, default_value_t = 50_000)]
         events: usize,
+        /// Include batched SQLite storage and buffered SHA-256 hash-chain archive I/O.
+        #[arg(long)]
+        with_storage: bool,
     },
     /// Show event and alert counts in storage.
     Stats,
@@ -368,7 +371,10 @@ async fn main() -> Result<()> {
                 );
             }
         }
-        Command::Bench { events } => cmd_bench(cfg, events),
+        Command::Bench {
+            events,
+            with_storage,
+        } => cmd_bench(cfg, events, with_storage).await,
         Command::Stats => {
             let store = Store::open(&cfg.storage.sqlite_path).await?;
             let stats = store.stats().await?;
@@ -384,20 +390,33 @@ async fn cmd_run(cfg: Config) -> Result<()> {
     let default_offset = pantau_parser::parse_utc_offset(&cfg.collector.default_timezone)
         .map_err(|err| anyhow::anyhow!(err))?;
     let specs = load_rules_dir(&cfg.rules_dir)?;
-    let mut engine = Engine::new(specs)?;
+    let mut engine = Engine::with_max_buckets(specs, cfg.max_buckets)?;
     let enricher = Enricher::load(
         cfg.enrichment.assets_path.as_deref(),
         cfg.enrichment.threat_intel_path.as_deref(),
     )?;
     let store = Store::open(&cfg.storage.sqlite_path).await?;
+    let archive_max_bytes = (cfg.storage.archive_max_mb > 0)
+        .then(|| cfg.storage.archive_max_mb.saturating_mul(1024 * 1024));
     let mut archive = cfg
         .storage
         .archive_path
         .as_deref()
-        .map(HashChainArchive::open)
+        .map(|p| HashChainArchive::open_with_rotation(p, archive_max_bytes))
         .transpose()?;
     let notifier = Notifier::new(cfg.telegram_config());
     let responder = Arc::new(Responder::new(cfg.responder_config())?);
+    let batch_size = cfg.storage.batch_size.clamp(1, 2_048);
+
+    if cfg.storage.retention_days > 0 {
+        match store.prune_old_events(cfg.storage.retention_days).await {
+            Ok(pruned) if pruned > 0 => {
+                info!(pruned, retention_days = cfg.storage.retention_days, "pruned expired events");
+            }
+            Ok(_) => {}
+            Err(err) => warn!(%err, "failed to prune expired events on startup"),
+        }
+    }
 
     info!(
         rules = engine.rule_count(),
@@ -405,6 +424,9 @@ async fn cmd_run(cfg: Config) -> Result<()> {
         threats = enricher.threat_count(),
         response_mode = ?responder.mode(),
         default_timezone = %cfg.collector.default_timezone,
+        batch_size,
+        max_buckets = cfg.max_buckets,
+        retention_days = cfg.storage.retention_days,
         db = %cfg.storage.sqlite_path.display(),
         telegram = cfg.telegram_config().is_some(),
         "pantau starting"
@@ -460,6 +482,9 @@ async fn cmd_run(cfg: Config) -> Result<()> {
 
     let mut heartbeat_tick = tokio::time::interval(Duration::from_secs(30));
     let mut sla_tick = tokio::time::interval(Duration::from_secs(60));
+    let mut prune_tick = tokio::time::interval(Duration::from_secs(300));
+    let mut retention_tick = tokio::time::interval(Duration::from_secs(6 * 3600));
+    let mut raw_batch: Vec<RawLog> = Vec::with_capacity(batch_size);
 
     loop {
         tokio::select! {
@@ -478,12 +503,37 @@ async fn cmd_run(cfg: Config) -> Result<()> {
                     }
                 }
             }
+            _ = prune_tick.tick() => {
+                let evicted = engine.prune_expired(Utc::now());
+                if evicted > 0 {
+                    info!(evicted, active_buckets = engine.bucket_count(), "evicted expired correlation buckets");
+                }
+            }
+            _ = retention_tick.tick() => {
+                if cfg.storage.retention_days > 0 {
+                    match store.prune_old_events(cfg.storage.retention_days).await {
+                        Ok(pruned) if pruned > 0 => {
+                            info!(pruned, retention_days = cfg.storage.retention_days, "pruned expired events");
+                        }
+                        Ok(_) => {}
+                        Err(err) => warn!(%err, "scheduled event retention prune failed"),
+                    }
+                }
+            }
             maybe_raw = rx.recv() => {
-                let Some(raw) = maybe_raw else {
+                let Some(first) = maybe_raw else {
                     break;
                 };
-                process_log(
-                    &raw,
+                raw_batch.clear();
+                raw_batch.push(first);
+                while raw_batch.len() < batch_size {
+                    match rx.try_recv() {
+                        Ok(next) => raw_batch.push(next),
+                        Err(_) => break,
+                    }
+                }
+                process_batch(
+                    &raw_batch,
                     default_offset,
                     &enricher,
                     &store,
@@ -498,6 +548,12 @@ async fn cmd_run(cfg: Config) -> Result<()> {
         }
     }
 
+    if let Some(arch) = archive.as_mut()
+        && let Err(err) = arch.flush()
+    {
+        warn!(%err, "failed to flush hash-chain archive on shutdown");
+    }
+
     Ok(())
 }
 
@@ -505,17 +561,19 @@ async fn cmd_replay(cfg: Config, file: PathBuf, no_notify: bool) -> Result<()> {
     let default_offset = pantau_parser::parse_utc_offset(&cfg.collector.default_timezone)
         .map_err(|err| anyhow::anyhow!(err))?;
     let specs = load_rules_dir(&cfg.rules_dir)?;
-    let mut engine = Engine::new(specs)?;
+    let mut engine = Engine::with_max_buckets(specs, cfg.max_buckets)?;
     let enricher = Enricher::load(
         cfg.enrichment.assets_path.as_deref(),
         cfg.enrichment.threat_intel_path.as_deref(),
     )?;
     let store = Store::open(&cfg.storage.sqlite_path).await?;
+    let archive_max_bytes = (cfg.storage.archive_max_mb > 0)
+        .then(|| cfg.storage.archive_max_mb.saturating_mul(1024 * 1024));
     let mut archive = cfg
         .storage
         .archive_path
         .as_deref()
-        .map(HashChainArchive::open)
+        .map(|p| HashChainArchive::open_with_rotation(p, archive_max_bytes))
         .transpose()?;
     let notifier = if no_notify {
         Notifier::new(None)
@@ -523,12 +581,14 @@ async fn cmd_replay(cfg: Config, file: PathBuf, no_notify: bool) -> Result<()> {
         Notifier::new(cfg.telegram_config())
     };
     let responder = Arc::new(Responder::new(cfg.responder_config())?);
+    let batch_size = cfg.storage.batch_size.clamp(1, 2_048);
 
     let f = File::open(&file).with_context(|| format!("failed to open {}", file.display()))?;
     let reader = BufReader::new(f);
 
     let mut total_lines = 0usize;
     let mut total_alerts = 0usize;
+    let mut batch: Vec<RawLog> = Vec::with_capacity(batch_size);
 
     for line in reader.lines() {
         let line = line?;
@@ -537,9 +597,27 @@ async fn cmd_replay(cfg: Config, file: PathBuf, no_notify: bool) -> Result<()> {
             continue;
         }
         total_lines += 1;
-        let raw = RawLog::new(None, trimmed);
-        total_alerts += process_log(
-            &raw,
+        batch.push(RawLog::new(None, trimmed));
+        if batch.len() >= batch_size {
+            total_alerts += process_batch(
+                &batch,
+                default_offset,
+                &enricher,
+                &store,
+                archive.as_mut(),
+                &mut engine,
+                &notifier,
+                &responder,
+                !no_notify,
+            )
+            .await;
+            batch.clear();
+        }
+    }
+
+    if !batch.is_empty() {
+        total_alerts += process_batch(
+            &batch,
             default_offset,
             &enricher,
             &store,
@@ -562,33 +640,46 @@ async fn cmd_replay(cfg: Config, file: PathBuf, no_notify: bool) -> Result<()> {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn process_log(
-    raw: &RawLog,
+async fn process_batch(
+    raws: &[RawLog],
     default_offset: FixedOffset,
     enricher: &Enricher,
     store: &Store,
-    archive: Option<&mut HashChainArchive>,
+    mut archive: Option<&mut HashChainArchive>,
     engine: &mut Engine,
     notifier: &Notifier,
     responder: &Responder,
     send_external: bool,
 ) -> usize {
+    let mut events = Vec::with_capacity(raws.len());
+    for raw in raws {
+        if let Some(arch) = archive.as_deref_mut()
+            && let Err(err) = arch.append(raw.received, &raw.data)
+        {
+            warn!(%err, "failed to append raw log to hash-chain archive");
+        }
+        let mut event = pantau_parser::parse_with_offset(raw, default_offset);
+        enricher.enrich(&mut event);
+        events.push(event);
+    }
+
     if let Some(arch) = archive
-        && let Err(err) = arch.append(raw.received, &raw.data)
+        && let Err(err) = arch.flush()
     {
-        warn!(%err, "failed to append raw log to hash-chain archive");
+        warn!(%err, "failed to flush hash-chain archive batch");
     }
 
-    let mut event = pantau_parser::parse_with_offset(raw, default_offset);
-    enricher.enrich(&mut event);
-
-    if let Err(err) = store.insert_event(&event).await {
-        warn!(%err, "failed to store event");
+    if let Err(err) = store.insert_events_batch(&events).await {
+        warn!(%err, count = events.len(), "failed to store event batch");
     }
 
-    let alerts = engine.evaluate(&event);
-    dispatch_alerts(&alerts, store, notifier, responder, send_external).await;
-    alerts.len()
+    let mut total_alerts = 0usize;
+    for event in &events {
+        let alerts = engine.evaluate(event);
+        total_alerts += alerts.len();
+        dispatch_alerts(&alerts, store, notifier, responder, send_external).await;
+    }
+    total_alerts
 }
 
 async fn dispatch_alerts(
@@ -692,11 +783,11 @@ async fn dispatch_alerts(
     }
 }
 
-fn cmd_bench(cfg: Config, total_events: usize) -> Result<()> {
+async fn cmd_bench(cfg: Config, total_events: usize, with_storage: bool) -> Result<()> {
     let default_offset = pantau_parser::parse_utc_offset(&cfg.collector.default_timezone)
         .map_err(|err| anyhow::anyhow!(err))?;
     let specs = load_rules_dir(&cfg.rules_dir)?;
-    let mut engine = Engine::new(specs)?;
+    let mut engine = Engine::with_max_buckets(specs, cfg.max_buckets)?;
     let enricher = Enricher::load(
         cfg.enrichment.assets_path.as_deref(),
         cfg.enrichment.threat_intel_path.as_deref(),
@@ -712,21 +803,75 @@ fn cmd_bench(cfg: Config, total_events: usize) -> Result<()> {
     ];
 
     let raws: Vec<RawLog> = templates.iter().map(|l| RawLog::new(None, *l)).collect();
+    let batch_size = cfg.storage.batch_size.clamp(1, 2_048);
+
+    let (temp_dir, store, mut archive) = if with_storage {
+        let dir = std::env::temp_dir().join(format!(
+            "pantau-bench-{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir)?;
+        let st = Store::open(&dir.join("bench.db")).await?;
+        let ar = HashChainArchive::open(&dir.join("archive.jsonl"))?;
+        (Some(dir), Some(st), Some(ar))
+    } else {
+        (None, None, None)
+    };
+
     let start = Instant::now();
     let mut total_alerts = 0usize;
+    let mut pending_events = Vec::with_capacity(batch_size);
 
     for i in 0..total_events {
-        let mut ev = pantau_parser::parse_with_offset(&raws[i % raws.len()], default_offset);
+        let raw = &raws[i % raws.len()];
+        if let Some(arch) = archive.as_mut() {
+            arch.append(raw.received, &raw.data)?;
+        }
+        let mut ev = pantau_parser::parse_with_offset(raw, default_offset);
         enricher.enrich(&mut ev);
         total_alerts += engine.evaluate(&ev).len();
+        if store.is_some() {
+            pending_events.push(ev);
+            if pending_events.len() >= batch_size {
+                if let Some(arch) = archive.as_mut() {
+                    arch.flush()?;
+                }
+                if let Some(st) = store.as_ref() {
+                    st.insert_events_batch(&pending_events).await?;
+                }
+                pending_events.clear();
+            }
+        }
+    }
+
+    if !pending_events.is_empty() {
+        if let Some(arch) = archive.as_mut() {
+            arch.flush()?;
+        }
+        if let Some(st) = store.as_ref() {
+            st.insert_events_batch(&pending_events).await?;
+        }
     }
 
     let elapsed = start.elapsed();
+    drop(archive);
+    drop(store);
+    if let Some(dir) = temp_dir {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     let secs = elapsed.as_secs_f64().max(1e-9);
     let eps = total_events as f64 / secs;
     let us_per_event = (secs * 1_000_000.0) / total_events as f64;
 
-    println!("Pantau Pipeline Benchmark (parse + enrich + 12 YAML rules)");
+    if with_storage {
+        println!(
+            "Pantau End-to-End Benchmark (parse + enrich + 12 YAML rules + SQLite batch={} + SHA-256 archive)",
+            batch_size
+        );
+    } else {
+        println!("Pantau Pipeline Benchmark (parse + enrich + 12 YAML rules)");
+    }
     println!("----------------------------------------------------------");
     println!("Events processed : {}", total_events);
     println!("Alerts triggered : {}", total_alerts);

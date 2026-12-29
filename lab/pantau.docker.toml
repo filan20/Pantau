@@ -1,8 +1,12 @@
 rules_dir = "rules"
+max_buckets = 100000
 
 [storage]
 sqlite_path = "/app/data/pantau.db"
 archive_path = "/app/data/archive.jsonl"
+archive_max_mb = 256
+retention_days = 90
+batch_size = 256
 
 [collector]
 udp_bind = "0.0.0.0:1514"

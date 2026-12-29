@@ -3,5 +3,5 @@
 mod engine;
 mod rule;
 
-pub use engine::Engine;
+pub use engine::{DEFAULT_MAX_BUCKETS, Engine};
 pub use rule::{RuleError, RuleSpec, RuleSummary, RuleType, load_rules_dir};

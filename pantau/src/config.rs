@@ -8,6 +8,7 @@ use pantau_alert::TelegramConfig;
 use pantau_api::ApiAuth;
 use pantau_collector::TcpLimits;
 use pantau_core::Severity;
+use pantau_detect::DEFAULT_MAX_BUCKETS;
 use pantau_respond::{ResponderConfig, ResponseMode};
 use serde::Deserialize;
 
@@ -20,6 +21,8 @@ pub struct Config {
     pub enrichment: EnrichmentConfig,
     pub responder: ResponderSection,
     pub rules_dir: PathBuf,
+    /// Maximum in-memory correlation buckets retained across all rules.
+    pub max_buckets: usize,
     pub telegram: TelegramSection,
 }
 
@@ -28,6 +31,12 @@ pub struct Config {
 pub struct StorageConfig {
     pub sqlite_path: PathBuf,
     pub archive_path: Option<PathBuf>,
+    /// Rotate archive.jsonl once it reaches this size in MiB (0 disables rotation).
+    pub archive_max_mb: u64,
+    /// Automatically prune SQLite events older than this many days (0 disables pruning).
+    pub retention_days: u64,
+    /// Maximum number of events committed in a single SQLite micro-batch transaction.
+    pub batch_size: usize,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -99,6 +108,7 @@ impl Default for Config {
             enrichment: EnrichmentConfig::default(),
             responder: ResponderSection::default(),
             rules_dir: PathBuf::from("rules"),
+            max_buckets: DEFAULT_MAX_BUCKETS,
             telegram: TelegramSection::default(),
         }
     }
@@ -109,6 +119,9 @@ impl Default for StorageConfig {
         Self {
             sqlite_path: PathBuf::from("data/pantau.db"),
             archive_path: Some(PathBuf::from("data/archive.jsonl")),
+            archive_max_mb: 256,
+            retention_days: 90,
+            batch_size: 256,
         }
     }
 }

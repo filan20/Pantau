@@ -1,10 +1,17 @@
 # Pantau Mini SIEM configuration
 
 rules_dir = "rules"
+max_buckets = 100000
 
 [storage]
 sqlite_path = "data/pantau.db"
 archive_path = "data/archive.jsonl"
+# Rotate archive.jsonl once it reaches this size in MiB (0 disables rotation)
+archive_max_mb = 256
+# Automatically prune SQLite events older than this many days (0 disables pruning)
+retention_days = 90
+# Micro-batch size for SQLite event inserts
+batch_size = 256
 
 [collector]
 udp_bind = "0.0.0.0:1514"

@@ -3,9 +3,13 @@
 //! Each archived record links to the previous record's SHA-256 hash so any
 //! modification, insertion or deletion breaks verification and pinpoints the
 //! corrupted sequence number.
+//!
+//! Keeps a persistent buffered file handle for high-throughput writes, seeks from
+//! the tail on startup for fast recovery on large archives, and supports optional
+//! size-based rotation into independently verifiable archive segments.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
@@ -15,6 +19,7 @@ use sha2::{Digest, Sha256};
 use crate::StoreError;
 
 pub const GENESIS_HASH: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+const TAIL_SEEK_WINDOW: u64 = 64 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ArchiveRecord {
@@ -35,46 +40,66 @@ pub struct VerifyReport {
 
 pub struct HashChainArchive {
     path: PathBuf,
+    writer: BufWriter<File>,
     next_seq: u64,
     last_hash: String,
+    current_bytes: u64,
+    max_bytes: Option<u64>,
 }
 
 impl HashChainArchive {
-    /// Opens an existing hash-chain archive or prepares a new one at `path`.
+    /// Opens an existing hash-chain archive or prepares a new one at `path`
+    /// without size-based rotation.
     pub fn open(path: &Path) -> Result<Self, StoreError> {
+        Self::open_with_rotation(path, None)
+    }
+
+    /// Opens an existing hash-chain archive or prepares a new one at `path`.
+    /// When `max_bytes` is `Some(limit)` and `limit > 0`, the active archive rotates
+    /// to a timestamped segment file once its size reaches `limit`.
+    pub fn open_with_rotation(path: &Path, max_bytes: Option<u64>) -> Result<Self, StoreError> {
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
             fs::create_dir_all(parent)?;
         }
 
-        let mut next_seq = 1u64;
-        let mut last_hash = GENESIS_HASH.to_string();
-
-        if path.exists() {
-            let file = File::open(path)?;
-            for line in BufReader::new(file).lines() {
-                let line = line?;
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                if let Ok(rec) = serde_json::from_str::<ArchiveRecord>(trimmed) {
-                    next_seq = rec.seq + 1;
-                    last_hash = rec.hash;
-                }
+        let (next_seq, last_hash, current_bytes) = if path.exists() {
+            let meta = fs::metadata(path)?;
+            let len = meta.len();
+            if len == 0 {
+                (1u64, GENESIS_HASH.to_string(), 0u64)
+            } else if let Some(last) = read_last_record(path, len)? {
+                (last.seq + 1, last.hash, len)
+            } else {
+                (1u64, GENESIS_HASH.to_string(), len)
             }
-        }
+        } else {
+            (1u64, GENESIS_HASH.to_string(), 0u64)
+        };
+
+        let file = OpenOptions::new().create(true).append(true).open(path)?;
+        let max_bytes = max_bytes.filter(|&b| b > 0);
 
         Ok(Self {
             path: path.to_path_buf(),
+            writer: BufWriter::with_capacity(64 * 1024, file),
             next_seq,
             last_hash,
+            current_bytes,
+            max_bytes,
         })
     }
 
-    /// Appends one raw log line to the hash chain and flushes it to disk.
+    /// Appends one raw log line to the buffered hash chain, rotating first if the
+    /// active segment has reached `max_bytes`.
     pub fn append(&mut self, ts: DateTime<Utc>, raw: &str) -> Result<ArchiveRecord, StoreError> {
+        if let Some(limit) = self.max_bytes
+            && self.current_bytes >= limit
+        {
+            self.rotate(ts)?;
+        }
+
         let timestamp = ts.to_rfc3339();
         let hash = compute_hash(self.next_seq, &timestamp, &self.last_hash, raw);
         let record = ArchiveRecord {
@@ -85,16 +110,62 @@ impl HashChainArchive {
             raw: raw.to_string(),
         };
 
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)?;
         let line = serde_json::to_string(&record)?;
-        writeln!(file, "{line}")?;
+        self.writer.write_all(line.as_bytes())?;
+        self.writer.write_all(b"\n")?;
+        self.current_bytes += (line.len() + 1) as u64;
 
         self.next_seq += 1;
         self.last_hash = hash;
         Ok(record)
+    }
+
+    /// Flushes any buffered records to the OS file descriptor.
+    pub fn flush(&mut self) -> Result<(), StoreError> {
+        self.writer.flush()?;
+        Ok(())
+    }
+
+    fn rotate(&mut self, ts: DateTime<Utc>) -> Result<(), StoreError> {
+        self.writer.flush()?;
+
+        let rotated_path = next_rotated_path(&self.path, ts);
+        // Replace writer with a temporary file handle before renaming on Windows.
+        let tmp_open = OpenOptions::new().create(true).append(true).open(&rotated_path);
+        drop(tmp_open);
+        let _ = fs::remove_file(&rotated_path);
+
+        // Close active handle by swapping in a placeholder file? On Windows, rename fails while
+        // the file is still open, so we flush, replace with a new temp file after closing via
+        // helper scope below.
+        let stem_tmp = self.path.with_extension("jsonl.rotating");
+        let placeholder = OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .open(&stem_tmp)?;
+        let old_writer = std::mem::replace(
+            &mut self.writer,
+            BufWriter::with_capacity(64 * 1024, placeholder),
+        );
+        drop(old_writer);
+
+        fs::rename(&self.path, &rotated_path)?;
+        let new_file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)?;
+        let tmp_writer = std::mem::replace(
+            &mut self.writer,
+            BufWriter::with_capacity(64 * 1024, new_file),
+        );
+        drop(tmp_writer);
+        let _ = fs::remove_file(&stem_tmp);
+
+        self.next_seq = 1;
+        self.last_hash = GENESIS_HASH.to_string();
+        self.current_bytes = 0;
+        Ok(())
     }
 
     /// Verifies every record in `path` from the genesis hash to the head.
@@ -169,6 +240,70 @@ impl HashChainArchive {
     }
 }
 
+impl Drop for HashChainArchive {
+    fn drop(&mut self) {
+        let _ = self.writer.flush();
+    }
+}
+
+/// Reads the last valid `ArchiveRecord` in O(1) by seeking near the end of `path`,
+/// falling back to a full scan if the final line exceeds `TAIL_SEEK_WINDOW`.
+fn read_last_record(path: &Path, file_len: u64) -> Result<Option<ArchiveRecord>, StoreError> {
+    let mut file = File::open(path)?;
+    if file_len > TAIL_SEEK_WINDOW {
+        file.seek(SeekFrom::End(-(TAIL_SEEK_WINDOW as i64)))?;
+        let mut tail = String::new();
+        file.read_to_string(&mut tail)?;
+        // Skip potentially partial first line after arbitrary byte seek.
+        let slice = match tail.find('\n') {
+            Some(pos) => &tail[pos + 1..],
+            None => "",
+        };
+        for line in slice.lines().rev() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Ok(rec) = serde_json::from_str::<ArchiveRecord>(trimmed) {
+                return Ok(Some(rec));
+            }
+        }
+    }
+
+    // Fallback for small files or unusually long final line.
+    file.seek(SeekFrom::Start(0))?;
+    let mut last = None;
+    for line in BufReader::new(file).lines() {
+        let line = line?;
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(rec) = serde_json::from_str::<ArchiveRecord>(trimmed) {
+            last = Some(rec);
+        }
+    }
+    Ok(last)
+}
+
+fn next_rotated_path(base: &Path, ts: DateTime<Utc>) -> PathBuf {
+    let stamp = ts.format("%Y%m%d-%H%M%S");
+    let stem = base
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("archive");
+    let ext = base.extension().and_then(|e| e.to_str()).unwrap_or("jsonl");
+    let parent = base.parent().unwrap_or_else(|| Path::new(""));
+
+    let mut candidate = parent.join(format!("{stem}-{stamp}.{ext}"));
+    let mut counter = 1u32;
+    while candidate.exists() {
+        candidate = parent.join(format!("{stem}-{stamp}-{counter}.{ext}"));
+        counter += 1;
+    }
+    candidate
+}
+
 fn compute_hash(seq: u64, timestamp: &str, prev_hash: &str, raw: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(seq.to_string().as_bytes());
@@ -192,16 +327,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn verifies_intact_chain_and_detects_tampering() {
+    fn verifies_intact_chain_across_reopen_and_detects_tampering() {
         let path = std::env::temp_dir().join(format!(
             "pantau-archive-test-{}.jsonl",
             Utc::now().timestamp_nanos_opt().unwrap_or(0)
         ));
 
-        let mut archive = HashChainArchive::open(&path).unwrap();
-        archive.append(Utc::now(), "event line 1").unwrap();
-        archive.append(Utc::now(), "event line 2").unwrap();
-        archive.append(Utc::now(), "event line 3").unwrap();
+        {
+            let mut archive = HashChainArchive::open(&path).unwrap();
+            archive.append(Utc::now(), "event line 1").unwrap();
+            archive.append(Utc::now(), "event line 2").unwrap();
+            archive.flush().unwrap();
+        }
+        {
+            let mut archive = HashChainArchive::open(&path).unwrap();
+            archive.append(Utc::now(), "event line 3").unwrap();
+            archive.flush().unwrap();
+        }
 
         let ok = HashChainArchive::verify(&path).unwrap();
         assert!(ok.valid);
@@ -217,5 +359,41 @@ mod tests {
         assert!(bad.error.unwrap().contains("seq 2"));
 
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn rotates_archive_when_max_bytes_reached_with_both_segments_valid() {
+        let dir = std::env::temp_dir().join(format!(
+            "pantau-archive-rot-{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("archive.jsonl");
+
+        let mut archive = HashChainArchive::open_with_rotation(&path, Some(300)).unwrap();
+        for i in 0..6 {
+            archive
+                .append(Utc::now(), &format!("log payload line {i} with extra bytes"))
+                .unwrap();
+        }
+        archive.flush().unwrap();
+        drop(archive);
+
+        let files: Vec<PathBuf> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("jsonl"))
+            .collect();
+        assert!(files.len() >= 2, "expected rotated segment(s), found {:?}", files);
+
+        let mut total_records = 0u64;
+        for f in &files {
+            let report = HashChainArchive::verify(f).unwrap();
+            assert!(report.valid, "segment {:?} failed verify: {:?}", f, report.error);
+            total_records += report.records_checked;
+        }
+        assert_eq!(total_records, 6);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

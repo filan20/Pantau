@@ -141,6 +141,7 @@ impl Store {
                 raw         TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_events_ts ON events(timestamp DESC);
+            CREATE INDEX IF NOT EXISTS idx_events_ingest ON events(ingest_time);
             CREATE INDEX IF NOT EXISTS idx_events_src_ip ON events(src_ip);
             CREATE INDEX IF NOT EXISTS idx_events_source ON events(source_type);
 
@@ -215,46 +216,36 @@ impl Store {
     }
 
     pub async fn insert_event(&self, event: &Event) -> Result<i64, StoreError> {
-        let res = sqlx::query(
-            r#"
-            INSERT INTO events (
-                timestamp, ingest_time, source_type, host_name, host_ip, app,
-                category, action, outcome, src_ip, src_port, dst_ip, dst_port,
-                protocol, service, user_name, http_method, http_path, http_status,
-                user_agent, message, raw
-            ) VALUES (
-                ?1, ?2, ?3, ?4, ?5, ?6,
-                ?7, ?8, ?9, ?10, ?11, ?12, ?13,
-                ?14, ?15, ?16, ?17, ?18, ?19,
-                ?20, ?21, ?22
-            )
-            "#,
-        )
-        .bind(event.timestamp.to_rfc3339())
-        .bind(event.ingest_time.to_rfc3339())
-        .bind(event.source_type.as_str())
-        .bind(&event.host_name)
-        .bind(event.host_ip.map(|ip| ip.to_string()))
-        .bind(&event.app)
-        .bind(event.category.as_str())
-        .bind(&event.action)
-        .bind(event.outcome.as_str())
-        .bind(event.src_ip.map(|ip| ip.to_string()))
-        .bind(event.src_port.map(i64::from))
-        .bind(event.dst_ip.map(|ip| ip.to_string()))
-        .bind(event.dst_port.map(i64::from))
-        .bind(&event.protocol)
-        .bind(&event.service)
-        .bind(&event.user_name)
-        .bind(&event.http_method)
-        .bind(&event.http_path)
-        .bind(event.http_status.map(i64::from))
-        .bind(&event.user_agent)
-        .bind(&event.message)
-        .bind(&event.raw)
-        .execute(&self.pool)
-        .await?;
+        let res = bind_event_insert(event).execute(&self.pool).await?;
         Ok(res.last_insert_rowid())
+    }
+
+    /// Inserts a slice of normalized events inside a single SQLite transaction,
+    /// drastically reducing fsync overhead under high-throughput bursts.
+    pub async fn insert_events_batch(&self, events: &[Event]) -> Result<usize, StoreError> {
+        if events.is_empty() {
+            return Ok(0);
+        }
+        let mut tx = self.pool.begin().await?;
+        for event in events {
+            bind_event_insert(event).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        Ok(events.len())
+    }
+
+    /// Deletes normalized events whose `ingest_time` is older than `retention_days`.
+    /// Passing `0` disables pruning and returns `0`.
+    pub async fn prune_old_events(&self, retention_days: u64) -> Result<u64, StoreError> {
+        if retention_days == 0 {
+            return Ok(0);
+        }
+        let cutoff = (chrono::Utc::now() - chrono::Duration::days(retention_days as i64)).to_rfc3339();
+        let res = sqlx::query("DELETE FROM events WHERE ingest_time < ?1")
+            .bind(cutoff)
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected())
     }
 
     pub async fn insert_alert(&self, alert: &Alert) -> Result<i64, StoreError> {
@@ -375,6 +366,46 @@ impl Store {
     }
 }
 
+fn bind_event_insert(event: &Event) -> sqlx::query::Query<'_, Sqlite, sqlx::sqlite::SqliteArguments<'_>> {
+    sqlx::query(
+        r#"
+        INSERT INTO events (
+            timestamp, ingest_time, source_type, host_name, host_ip, app,
+            category, action, outcome, src_ip, src_port, dst_ip, dst_port,
+            protocol, service, user_name, http_method, http_path, http_status,
+            user_agent, message, raw
+        ) VALUES (
+            ?1, ?2, ?3, ?4, ?5, ?6,
+            ?7, ?8, ?9, ?10, ?11, ?12, ?13,
+            ?14, ?15, ?16, ?17, ?18, ?19,
+            ?20, ?21, ?22
+        )
+        "#,
+    )
+    .bind(event.timestamp.to_rfc3339())
+    .bind(event.ingest_time.to_rfc3339())
+    .bind(event.source_type.as_str())
+    .bind(&event.host_name)
+    .bind(event.host_ip.map(|ip| ip.to_string()))
+    .bind(&event.app)
+    .bind(event.category.as_str())
+    .bind(&event.action)
+    .bind(event.outcome.as_str())
+    .bind(event.src_ip.map(|ip| ip.to_string()))
+    .bind(event.src_port.map(i64::from))
+    .bind(event.dst_ip.map(|ip| ip.to_string()))
+    .bind(event.dst_port.map(i64::from))
+    .bind(&event.protocol)
+    .bind(&event.service)
+    .bind(&event.user_name)
+    .bind(&event.http_method)
+    .bind(&event.http_path)
+    .bind(event.http_status.map(i64::from))
+    .bind(&event.user_agent)
+    .bind(&event.message)
+    .bind(&event.raw)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -397,6 +428,23 @@ mod tests {
             .unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].source_type, "linux");
+    }
+
+    #[tokio::test]
+    async fn batches_event_inserts_and_prunes_by_retention() {
+        let store = Store::open_in_memory().await.unwrap();
+        let mut old_ev = Event::from_raw(&RawLog::new(None, "old log"));
+        old_ev.ingest_time = chrono::Utc::now() - chrono::Duration::days(120);
+
+        let fresh_ev = Event::from_raw(&RawLog::new(None, "fresh log"));
+
+        let inserted = store.insert_events_batch(&[old_ev, fresh_ev]).await.unwrap();
+        assert_eq!(inserted, 2);
+        assert_eq!(store.stats().await.unwrap().total_events, 2);
+
+        let pruned = store.prune_old_events(90).await.unwrap();
+        assert_eq!(pruned, 1);
+        assert_eq!(store.stats().await.unwrap().total_events, 1);
     }
 
     #[tokio::test]

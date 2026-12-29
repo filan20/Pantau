@@ -6,6 +6,8 @@ use pantau_core::{Alert, Event, calculate_risk_score};
 use crate::rule::{CompiledRule, RuleError, RuleSpec, RuleSummary, RuleType};
 
 const MAX_SAMPLES: usize = 5;
+/// Default cap on in-memory correlation buckets to prevent unbounded RAM growth under floods.
+pub const DEFAULT_MAX_BUCKETS: usize = 100_000;
 
 #[derive(Debug, Default)]
 struct Bucket {
@@ -17,6 +19,8 @@ struct Bucket {
     last_seen: Option<DateTime<Utc>>,
     group: BTreeMap<String, String>,
     last_fired: Option<DateTime<Utc>>,
+    /// Most recent event timestamp that touched this bucket (used for TTL eviction).
+    last_activity: Option<DateTime<Utc>>,
 }
 
 /// Evaluates incoming normalized `Event`s against compiled YAML rules.
@@ -25,10 +29,15 @@ pub struct Engine {
     rules: Vec<CompiledRule>,
     /// Keyed by `(rule_id, group_key)`.
     state: HashMap<(String, String), Bucket>,
+    max_buckets: usize,
 }
 
 impl Engine {
     pub fn new(specs: Vec<RuleSpec>) -> Result<Self, RuleError> {
+        Self::with_max_buckets(specs, DEFAULT_MAX_BUCKETS)
+    }
+
+    pub fn with_max_buckets(specs: Vec<RuleSpec>, max_buckets: usize) -> Result<Self, RuleError> {
         let mut rules = Vec::with_capacity(specs.len());
         for spec in specs {
             rules.push(CompiledRule::compile(spec)?);
@@ -36,6 +45,7 @@ impl Engine {
         Ok(Self {
             rules,
             state: HashMap::new(),
+            max_buckets: max_buckets.max(16),
         })
     }
 
@@ -43,8 +53,18 @@ impl Engine {
         self.rules.len()
     }
 
+    pub fn bucket_count(&self) -> usize {
+        self.state.len()
+    }
+
     pub fn rule_summaries(&self) -> Vec<RuleSummary> {
         self.rules.iter().map(|r| RuleSummary::from(&r.spec)).collect()
+    }
+
+    /// Evicts expired non-heartbeat correlation buckets whose window and cooldown have elapsed.
+    /// Returns the number of evicted buckets.
+    pub fn prune_expired(&mut self, now: DateTime<Utc>) -> usize {
+        prune_expired_buckets(&self.rules, &mut self.state, now)
     }
 
     /// Evaluates one event against every rule and returns any alerts triggered.
@@ -55,7 +75,9 @@ impl Engine {
         for rule in &self.rules {
             match rule.spec.rule_type {
                 RuleType::Sequence => {
-                    if let Some(alert) = eval_sequence(rule, event, now, &mut self.state) {
+                    if let Some(alert) =
+                        eval_sequence(rule, event, now, &self.rules, &mut self.state, self.max_buckets)
+                    {
                         alerts.push(alert);
                     }
                     continue;
@@ -64,11 +86,10 @@ impl Engine {
                     if rule.matches(event) {
                         let group = extract_group(event, &rule.spec.group_by);
                         let group_key = format_group_key(&group);
-                        let bucket = self
-                            .state
-                            .entry((rule.spec.id.clone(), group_key))
-                            .or_default();
+                        let state_key = (rule.spec.id.clone(), group_key);
+                        let bucket = self.state.entry(state_key).or_default();
                         bucket.last_seen = Some(now);
+                        bucket.last_activity = Some(now);
                         bucket.group = group;
                     }
                     continue;
@@ -83,7 +104,9 @@ impl Engine {
             let group = extract_group(event, &rule.spec.group_by);
             let group_key = format_group_key(&group);
             let state_key = (rule.spec.id.clone(), group_key.clone());
+            ensure_bucket_capacity(&self.rules, &mut self.state, self.max_buckets, now, &state_key);
             let bucket = self.state.entry(state_key).or_default();
+            bucket.last_activity = Some(now);
 
             let cooldown = ChronoDuration::from_std(rule.cooldown).unwrap_or_default();
             if let Some(last) = bucket.last_fired
@@ -277,11 +300,82 @@ impl Engine {
     }
 }
 
+fn prune_expired_buckets(
+    rules: &[CompiledRule],
+    state: &mut HashMap<(String, String), Bucket>,
+    now: DateTime<Utc>,
+) -> usize {
+    let mut rule_meta: HashMap<&str, (RuleType, ChronoDuration)> = HashMap::with_capacity(rules.len());
+    for r in rules {
+        let ttl_std = r.window.max(r.cooldown);
+        let ttl = ChronoDuration::from_std(ttl_std)
+            .unwrap_or_else(|_| ChronoDuration::minutes(5))
+            .max(ChronoDuration::minutes(1));
+        rule_meta.insert(r.spec.id.as_str(), (r.spec.rule_type, ttl));
+    }
+
+    let before = state.len();
+    state.retain(|(rule_id, _), bucket| {
+        let Some(&(rule_type, ttl)) = rule_meta.get(rule_id.as_str()) else {
+            return false;
+        };
+        // Never auto-evict heartbeat buckets: silence is the condition being monitored.
+        if rule_type == RuleType::Heartbeat {
+            return true;
+        }
+        let newest = bucket
+            .last_activity
+            .into_iter()
+            .chain(bucket.last_fired)
+            .max();
+        match newest {
+            Some(ts) => now.signed_duration_since(ts) <= ttl,
+            None => false,
+        }
+    });
+    before.saturating_sub(state.len())
+}
+
+fn ensure_bucket_capacity(
+    rules: &[CompiledRule],
+    state: &mut HashMap<(String, String), Bucket>,
+    max_buckets: usize,
+    now: DateTime<Utc>,
+    incoming_key: &(String, String),
+) {
+    if state.contains_key(incoming_key) || state.len() < max_buckets {
+        return;
+    }
+
+    prune_expired_buckets(rules, state, now);
+    if state.len() < max_buckets {
+        return;
+    }
+
+    // Still at cap under heavy flood: evict the stalest non-heartbeat bucket.
+    let heartbeat_ids: HashSet<&str> = rules
+        .iter()
+        .filter(|r| r.spec.rule_type == RuleType::Heartbeat)
+        .map(|r| r.spec.id.as_str())
+        .collect();
+
+    if let Some(victim) = state
+        .iter()
+        .filter(|((rid, _), _)| !heartbeat_ids.contains(rid.as_str()))
+        .min_by_key(|(_, b)| b.last_activity.or(b.last_fired))
+        .map(|(k, _)| k.clone())
+    {
+        state.remove(&victim);
+    }
+}
+
 fn eval_sequence(
     rule: &CompiledRule,
     event: &Event,
     now: DateTime<Utc>,
+    all_rules: &[CompiledRule],
     state: &mut HashMap<(String, String), Bucket>,
+    max_buckets: usize,
 ) -> Option<Alert> {
     let matched_steps: Vec<usize> = rule
         .steps
@@ -296,9 +390,10 @@ fn eval_sequence(
 
     let group = extract_group(event, &rule.spec.group_by);
     let group_key = format_group_key(&group);
-    let bucket = state
-        .entry((rule.spec.id.clone(), group_key.clone()))
-        .or_default();
+    let state_key = (rule.spec.id.clone(), group_key.clone());
+    ensure_bucket_capacity(all_rules, state, max_buckets, now, &state_key);
+    let bucket = state.entry(state_key).or_default();
+    bucket.last_activity = Some(now);
 
     let cooldown = ChronoDuration::from_std(rule.cooldown).unwrap_or_default();
     if let Some(last) = bucket.last_fired
@@ -603,5 +698,59 @@ filter:
         let fired = engine.evaluate(&ok_ext);
         assert_eq!(fired.len(), 1);
         assert_eq!(fired[0].rule_id, "UC-03B");
+    }
+
+    #[test]
+    fn prunes_expired_buckets_and_enforces_max_bucket_cap() {
+        let thresh_yaml = r#"
+id: UC-01
+name: SSH Brute Force
+severity: high
+type: threshold
+group_by: [src.ip]
+threshold: 5
+window: 2m
+cooldown: 2m
+filter:
+  source.type: linux
+  event.category: authentication
+  event.outcome: failure
+"#;
+        let hb_yaml = r#"
+id: UC-10
+name: Silent Source
+severity: high
+type: heartbeat
+group_by: [host.name]
+window: 10m
+cooldown: 10m
+filter:
+  source.type: linux
+"#;
+        let specs = vec![
+            serde_yaml::from_str(thresh_yaml).unwrap(),
+            serde_yaml::from_str(hb_yaml).unwrap(),
+        ];
+        let mut engine = Engine::with_max_buckets(specs, 20).unwrap();
+
+        let t0 = Utc::now();
+        for i in 1..=35u8 {
+            let mut ev = Event::from_raw(&RawLog::new(None, "Failed password"));
+            ev.timestamp = t0 + ChronoDuration::seconds(i64::from(i));
+            ev.source_type = SourceType::Linux;
+            ev.category = Category::Authentication;
+            ev.outcome = Outcome::Failure;
+            ev.host_name = Some("web-01".to_string());
+            ev.src_ip = Some(format!("203.0.113.{i}").parse().unwrap());
+            let _ = engine.evaluate(&ev);
+        }
+
+        // Total buckets must stay bounded by max_buckets (20) despite 35 unique attacker IPs.
+        assert!(engine.bucket_count() <= 20);
+
+        // After TTL elapses, non-heartbeat buckets are pruned while heartbeat bucket stays tracked.
+        let evicted = engine.prune_expired(t0 + ChronoDuration::minutes(10));
+        assert!(evicted > 0);
+        assert_eq!(engine.bucket_count(), 1);
     }
 }
