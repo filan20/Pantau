@@ -2,6 +2,7 @@
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::extract::{Extension, Path, Query, Request, State};
 use axum::http::{StatusCode, header};
@@ -10,6 +11,7 @@ use axum::response::{Html, IntoResponse, Json, Response};
 use axum::routing::{get, patch, post};
 use axum::Router;
 use base64::Engine as _;
+use chrono::{Duration, Utc};
 use pantau_core::{RawLog, Severity};
 use pantau_detect::RuleSummary;
 use pantau_respond::{BlockOutcome, Responder};
@@ -170,6 +172,12 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
+#[derive(Clone, Default)]
+pub struct PipelineMetrics {
+    pub ingest_dropped: Arc<AtomicU64>,
+    pub parse_unknown: Arc<AtomicU64>,
+}
+
 #[derive(Clone)]
 pub struct ApiState {
     pub store: Store,
@@ -177,6 +185,7 @@ pub struct ApiState {
     pub responder: Arc<Responder>,
     pub ingest_tx: mpsc::Sender<RawLog>,
     pub auth: ApiAuth,
+    pub metrics: PipelineMetrics,
 }
 
 #[derive(Deserialize)]
@@ -240,6 +249,7 @@ pub fn build_router(state: ApiState) -> Router {
         .route("/api/v1/actions", get(get_actions))
         .route("/api/v1/actions/{id}/approve", post(approve_action))
         .route("/api/v1/actions/{id}/reject", post(reject_action))
+        .route("/api/v1/actions/{id}/unblock", post(unblock_action))
         .route("/api/v1/audit", get(get_audit))
         .route("/api/v1/report/summary", get(get_report))
         .layer(middleware::from_fn_with_state(
@@ -342,6 +352,24 @@ async fn metrics(State(state): State<ApiState>) -> impl IntoResponse {
             body.push_str("# TYPE pantau_rules_loaded gauge\n");
             body.push_str(&format!("pantau_rules_loaded {}\n", state.rules.len()));
 
+            body.push_str(
+                "# HELP pantau_ingest_dropped_total Raw logs dropped due to full ingestion queue.\n",
+            );
+            body.push_str("# TYPE pantau_ingest_dropped_total counter\n");
+            body.push_str(&format!(
+                "pantau_ingest_dropped_total {}\n",
+                state.metrics.ingest_dropped.load(Ordering::Relaxed)
+            ));
+
+            body.push_str(
+                "# HELP pantau_parse_unknown_total Raw logs that did not match any specialized parser.\n",
+            );
+            body.push_str("# TYPE pantau_parse_unknown_total counter\n");
+            body.push_str(&format!(
+                "pantau_parse_unknown_total {}\n",
+                state.metrics.parse_unknown.load(Ordering::Relaxed)
+            ));
+
             (
                 StatusCode::OK,
                 [(
@@ -433,7 +461,10 @@ async fn post_ingest(
         }
         match state.ingest_tx.try_send(RawLog::new(body.peer, trimmed)) {
             Ok(()) => accepted += 1,
-            Err(_) => dropped += 1,
+            Err(_) => {
+                dropped += 1;
+                state.metrics.ingest_dropped.fetch_add(1, Ordering::Relaxed);
+            }
         }
     }
 
@@ -576,10 +607,15 @@ async fn approve_action(
             .into_response();
     };
 
+    let recent_blocks = state
+        .store
+        .recent_executed_blocks_count(Utc::now() - Duration::hours(1))
+        .await
+        .unwrap_or(0);
     let comment = format!("pantau action#{id} approved by {actor}");
     let (new_status, detail) = match state
         .responder
-        .block_ip(ip, action.ttl_secs.max(60) as u64, &comment)
+        .block_ip_with_recent_count(ip, action.ttl_secs.max(60) as u64, &comment, recent_blocks)
         .await
     {
         Ok(BlockOutcome::Executed { detail, .. }) => ("executed", detail),
@@ -667,6 +703,86 @@ async fn reject_action(
             "id": id,
             "status": "rejected",
             "reason": reason,
+            "decided_by": actor
+        })),
+    )
+        .into_response()
+}
+
+async fn unblock_action(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    Path(id): Path<i64>,
+    body: Option<Json<DecisionRequest>>,
+) -> impl IntoResponse {
+    if principal.role != Role::Admin {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "admin role required to unblock IPs" })),
+        )
+            .into_response();
+    }
+
+    let decision = body.map(|Json(d)| d).unwrap_or_default();
+    let actor = resolve_actor(
+        state.auth.is_enabled(),
+        &principal,
+        decision.actor.as_deref(),
+        "engineer-l2",
+    );
+    let reason = decision
+        .reason
+        .as_deref()
+        .unwrap_or("unblocked by operator");
+
+    let action = match state.store.get_action(id).await {
+        Ok(Some(a)) => a,
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({ "error": "action not found" })),
+            )
+                .into_response();
+        }
+        Err(err) => return server_error(err),
+    };
+
+    if action.status != "executed" {
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": format!("only executed actions can be unblocked (current status: `{}`)", action.status) })),
+        )
+            .into_response();
+    }
+
+    let Ok(ip) = action.target_ip.parse::<IpAddr>() else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "invalid target_ip on action" })),
+        )
+            .into_response();
+    };
+
+    let (new_status, detail) = match state.responder.unblock_ip(ip, reason).await {
+        Ok(BlockOutcome::Executed { detail, .. }) => ("unblocked", detail),
+        Ok(BlockOutcome::BlockedByGuardrail { reason }) => ("blocked_by_guardrail", reason),
+        Err(err) => ("failed", err.to_string()),
+    };
+
+    if let Err(err) = state
+        .store
+        .update_action_status(id, new_status, &detail, &actor)
+        .await
+    {
+        return server_error(err);
+    }
+
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "id": id,
+            "status": new_status,
+            "detail": detail,
             "decided_by": actor
         })),
     )
@@ -775,6 +891,7 @@ mod tests {
                 analyst_pass: Some("l1pass".to_string()),
                 analyst_token: None,
             },
+            metrics: PipelineMetrics::default(),
         };
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -830,6 +947,27 @@ mod tests {
 
         let audit = store.list_audit(5).await.unwrap();
         assert_eq!(audit[0].actor, "l2-admin");
+
+        // L1 analyst cannot unblock; L2 admin can unblock an executed block.
+        let l1_unblock = client
+            .post(format!("{base}/api/v1/actions/{action_id}/unblock"))
+            .basic_auth("l1-analyst", Some("l1pass"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(l1_unblock.status(), reqwest::StatusCode::FORBIDDEN);
+
+        let admin_unblock = client
+            .post(format!("{base}/api/v1/actions/{action_id}/unblock"))
+            .basic_auth("l2-admin", Some("adminpass"))
+            .json(&serde_json::json!({ "reason": "verified benign" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(admin_unblock.status(), reqwest::StatusCode::OK);
+        let ub_body: serde_json::Value = admin_unblock.json().await.unwrap();
+        assert_eq!(ub_body["status"], "unblocked");
+        assert_eq!(ub_body["decided_by"], "l2-admin");
 
         server.abort();
     }

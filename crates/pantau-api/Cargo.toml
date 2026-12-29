@@ -11,6 +11,7 @@ rust-version.workspace = true
 [dependencies]
 axum.workspace = true
 base64.workspace = true
+chrono.workspace = true
 pantau-core.workspace = true
 pantau-detect.workspace = true
 pantau-respond.workspace = true

@@ -1,19 +1,21 @@
 mod config;
 
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use chrono::{FixedOffset, Utc};
+use chrono::{Duration as ChronoDuration, FixedOffset, Utc};
 use clap::{Parser, Subcommand};
 use config::Config;
 use pantau_alert::Notifier;
-use pantau_api::ApiState;
-use pantau_core::{Alert, RawLog, Severity};
+use pantau_api::{ApiState, PipelineMetrics};
+use pantau_core::{Alert, RawLog, Severity, SourceType};
 use pantau_detect::{Engine, load_rules_dir};
 use pantau_enrich::Enricher;
 use pantau_respond::{BlockOutcome, Responder, ResponseMode};
@@ -111,6 +113,14 @@ enum Command {
         #[arg(long, default_value = "cli-operator")]
         actor: String,
         #[arg(long, default_value = "rejected via CLI")]
+        reason: String,
+    },
+    /// Unblock (rollback) an executed IP block action on MikroTik.
+    Unblock {
+        id: i64,
+        #[arg(long, default_value = "cli-operator")]
+        actor: String,
+        #[arg(long, default_value = "unblocked via CLI")]
         reason: String,
     },
     /// Show recent audit log entries.
@@ -269,9 +279,18 @@ async fn main() -> Result<()> {
                 anyhow::bail!("action #{id} is already `{}`", action.status);
             }
             let ip: IpAddr = action.target_ip.parse()?;
+            let recent_blocks = store
+                .recent_executed_blocks_count(Utc::now() - ChronoDuration::hours(1))
+                .await
+                .unwrap_or(0);
             let comment = format!("pantau action#{id} approved by {actor}");
             let (new_status, detail) = match responder
-                .block_ip(ip, action.ttl_secs.max(60) as u64, &comment)
+                .block_ip_with_recent_count(
+                    ip,
+                    action.ttl_secs.max(60) as u64,
+                    &comment,
+                    recent_blocks,
+                )
                 .await
             {
                 Ok(BlockOutcome::Executed { detail, .. }) => ("executed", detail),
@@ -296,6 +315,30 @@ async fn main() -> Result<()> {
                 .update_action_status(id, "rejected", &reason, &actor)
                 .await?;
             println!("Action #{id} -> rejected by {actor}: {reason}");
+            Ok(())
+        }
+        Command::Unblock { id, actor, reason } => {
+            let store = Store::open(&cfg.storage.sqlite_path).await?;
+            let responder = Responder::new(cfg.responder_config())?;
+            let Some(action) = store.get_action(id).await? else {
+                anyhow::bail!("action #{id} not found");
+            };
+            if action.status != "executed" {
+                anyhow::bail!(
+                    "only executed actions can be unblocked (action #{id} is `{}`)",
+                    action.status
+                );
+            }
+            let ip: IpAddr = action.target_ip.parse()?;
+            let (new_status, detail) = match responder.unblock_ip(ip, &reason).await {
+                Ok(BlockOutcome::Executed { detail, .. }) => ("unblocked", detail),
+                Ok(BlockOutcome::BlockedByGuardrail { reason }) => ("blocked_by_guardrail", reason),
+                Err(err) => ("failed", err.to_string()),
+            };
+            store
+                .update_action_status(id, new_status, &detail, &actor)
+                .await?;
+            println!("Action #{id} -> {new_status}: {detail}");
             Ok(())
         }
         Command::Audit { limit } => {
@@ -407,6 +450,10 @@ async fn cmd_run(cfg: Config) -> Result<()> {
     let notifier = Notifier::new(cfg.telegram_config());
     let responder = Arc::new(Responder::new(cfg.responder_config())?);
     let batch_size = cfg.storage.batch_size.clamp(1, 2_048);
+    let metrics = PipelineMetrics::default();
+
+    let asset_hosts = enricher.asset_hostnames();
+    let seeded_hb = engine.seed_heartbeats(&asset_hosts, Utc::now());
 
     if cfg.storage.retention_days > 0 {
         match store.prune_old_events(cfg.storage.retention_days).await {
@@ -421,6 +468,7 @@ async fn cmd_run(cfg: Config) -> Result<()> {
     info!(
         rules = engine.rule_count(),
         assets = enricher.asset_count(),
+        seeded_heartbeats = seeded_hb,
         threats = enricher.threat_count(),
         response_mode = ?responder.mode(),
         default_timezone = %cfg.collector.default_timezone,
@@ -436,8 +484,11 @@ async fn cmd_run(cfg: Config) -> Result<()> {
 
     if let Some(udp_addr) = cfg.collector.udp_bind {
         let tx_udp = tx.clone();
+        let dropped = metrics.ingest_dropped.clone();
         tokio::spawn(async move {
-            if let Err(err) = pantau_collector::run_udp(udp_addr, tx_udp).await {
+            if let Err(err) =
+                pantau_collector::run_udp_with_metrics(udp_addr, tx_udp, Some(dropped)).await
+            {
                 error!(%err, "UDP collector stopped");
             }
         });
@@ -446,9 +497,15 @@ async fn cmd_run(cfg: Config) -> Result<()> {
     if let Some(tcp_addr) = cfg.collector.tcp_bind {
         let tx_tcp = tx.clone();
         let tcp_limits = cfg.tcp_limits();
+        let dropped = metrics.ingest_dropped.clone();
         tokio::spawn(async move {
-            if let Err(err) =
-                pantau_collector::run_tcp_with_limits(tcp_addr, tx_tcp, tcp_limits).await
+            if let Err(err) = pantau_collector::run_tcp_with_limits_and_metrics(
+                tcp_addr,
+                tx_tcp,
+                tcp_limits,
+                Some(dropped),
+            )
+            .await
             {
                 error!(%err, "TCP collector stopped");
             }
@@ -470,6 +527,7 @@ async fn cmd_run(cfg: Config) -> Result<()> {
             responder: responder.clone(),
             ingest_tx: tx.clone(),
             auth,
+            metrics: metrics.clone(),
         };
         tokio::spawn(async move {
             if let Err(err) = pantau_api::serve(api_addr, api_state).await {
@@ -485,6 +543,7 @@ async fn cmd_run(cfg: Config) -> Result<()> {
     let mut prune_tick = tokio::time::interval(Duration::from_secs(300));
     let mut retention_tick = tokio::time::interval(Duration::from_secs(6 * 3600));
     let mut raw_batch: Vec<RawLog> = Vec::with_capacity(batch_size);
+    let mut escalated_sla: HashSet<(i64, &'static str)> = HashSet::new();
 
     loop {
         tokio::select! {
@@ -497,9 +556,34 @@ async fn cmd_run(cfg: Config) -> Result<()> {
                 dispatch_alerts(&alerts, &store, &notifier, &responder, true).await;
             }
             _ = sla_tick.tick() => {
-                if let Ok(overdue) = store.overdue_cases(Utc::now()).await {
-                    for c in overdue {
-                        warn!(case_id = c.id, severity = %c.severity, ack_due = %c.sla_ack_due, "SLA acknowledge deadline breached");
+                if let Ok(breaches) = store.overdue_sla_cases(Utc::now()).await {
+                    for breach in breaches {
+                        let c = &breach.case;
+                        let due = if breach.breach_type == "acknowledge" {
+                            &c.sla_ack_due
+                        } else {
+                            &c.sla_contain_due
+                        };
+                        warn!(
+                            case_id = c.id,
+                            breach = breach.breach_type,
+                            severity = %c.severity,
+                            due = %due,
+                            "SLA deadline breached"
+                        );
+                        if escalated_sla.insert((c.id, breach.breach_type)) {
+                            let sev = c.severity.parse::<Severity>().unwrap_or(Severity::High);
+                            let msg = format!(
+                                "⏰ <b>SLA {} BREACHED — Case #{} [{}]</b>\n<b>Title:</b> {}\n<b>Status:</b> {} | <b>Due:</b> {}",
+                                breach.breach_type.to_uppercase(),
+                                c.id,
+                                c.severity.to_uppercase(),
+                                c.title.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;"),
+                                c.status,
+                                due
+                            );
+                            notifier.notify_text(sev, &msg).await;
+                        }
                     }
                 }
             }
@@ -541,6 +625,7 @@ async fn cmd_run(cfg: Config) -> Result<()> {
                     &mut engine,
                     &notifier,
                     &responder,
+                    Some(&metrics),
                     true,
                 )
                 .await;
@@ -608,6 +693,7 @@ async fn cmd_replay(cfg: Config, file: PathBuf, no_notify: bool) -> Result<()> {
                 &mut engine,
                 &notifier,
                 &responder,
+                None,
                 !no_notify,
             )
             .await;
@@ -625,6 +711,7 @@ async fn cmd_replay(cfg: Config, file: PathBuf, no_notify: bool) -> Result<()> {
             &mut engine,
             &notifier,
             &responder,
+            None,
             !no_notify,
         )
         .await;
@@ -649,6 +736,7 @@ async fn process_batch(
     engine: &mut Engine,
     notifier: &Notifier,
     responder: &Responder,
+    metrics: Option<&PipelineMetrics>,
     send_external: bool,
 ) -> usize {
     let mut events = Vec::with_capacity(raws.len());
@@ -659,6 +747,11 @@ async fn process_batch(
             warn!(%err, "failed to append raw log to hash-chain archive");
         }
         let mut event = pantau_parser::parse_with_offset(raw, default_offset);
+        if event.source_type == SourceType::Unknown
+            && let Some(m) = metrics
+        {
+            m.parse_unknown.fetch_add(1, Ordering::Relaxed);
+        }
         enricher.enrich(&mut event);
         events.push(event);
     }
@@ -717,63 +810,84 @@ async fn dispatch_alerts(
             }
         }
 
-        // Queue or execute active IP block for High/Critical alerts with a non-whitelisted src.ip.
+        // Queue or execute active IP block for High/Critical alerts with a non-whitelisted src.ip,
+        // skipping duplicates when an active pending/executed block already exists for that IP.
         if alert.severity >= Severity::High
             && responder.mode() != ResponseMode::NotifyOnly
             && let Some(raw_ip) = alert.group.get("src.ip")
             && let Ok(ip) = raw_ip.parse::<IpAddr>()
             && !responder.is_whitelisted(ip)
         {
-            let ttl = responder.default_ttl_secs();
-            let device = responder.target_label();
-            match responder.mode() {
-                ResponseMode::Approval => {
-                    let _ = store
-                        .create_action(&CreateAction {
-                            alert_id,
-                            case_id,
-                            target_ip: ip.to_string(),
-                            action: "block_ip".to_string(),
-                            target_device: device,
-                            ttl_secs: ttl as i64,
-                            status: "pending_approval".to_string(),
-                            reason: format!("triggered by {} (risk={})", alert.rule_id, alert.risk_score),
-                        })
-                        .await;
-                }
-                ResponseMode::Auto => {
-                    let comment = format!("pantau auto {} risk={}", alert.rule_id, alert.risk_score);
-                    let (status, detail) = match responder.block_ip(ip, ttl, &comment).await {
-                        Ok(BlockOutcome::Executed { detail, .. }) => ("executed", detail),
-                        Ok(BlockOutcome::BlockedByGuardrail { reason }) => {
-                            ("blocked_by_guardrail", reason)
-                        }
-                        Err(err) => ("failed", err.to_string()),
-                    };
-                    if let Ok(action_id) = store
-                        .create_action(&CreateAction {
-                            alert_id,
-                            case_id,
-                            target_ip: ip.to_string(),
-                            action: "block_ip".to_string(),
-                            target_device: device,
-                            ttl_secs: ttl as i64,
-                            status: status.to_string(),
-                            reason: detail.clone(),
-                        })
-                        .await
-                    {
+            let ip_str = ip.to_string();
+            let already_active = store
+                .has_active_block_action(&ip_str, Utc::now())
+                .await
+                .unwrap_or(false);
+            if already_active {
+                info!(target_ip = %ip_str, rule_id = %alert.rule_id, "skipping duplicate active block action");
+            } else {
+                let ttl = responder.default_ttl_secs();
+                let device = responder.target_label();
+                match responder.mode() {
+                    ResponseMode::Approval => {
                         let _ = store
-                            .log_audit(
-                                "pantau-auto",
-                                &format!("action.{status}"),
-                                &format!("action#{action_id}"),
-                                &detail,
-                            )
+                            .create_action(&CreateAction {
+                                alert_id,
+                                case_id,
+                                target_ip: ip_str,
+                                action: "block_ip".to_string(),
+                                target_device: device,
+                                ttl_secs: ttl as i64,
+                                status: "pending_approval".to_string(),
+                                reason: format!(
+                                    "triggered by {} (risk={})",
+                                    alert.rule_id, alert.risk_score
+                                ),
+                            })
                             .await;
                     }
+                    ResponseMode::Auto => {
+                        let recent_blocks = store
+                            .recent_executed_blocks_count(Utc::now() - ChronoDuration::hours(1))
+                            .await
+                            .unwrap_or(0);
+                        let comment =
+                            format!("pantau auto {} risk={}", alert.rule_id, alert.risk_score);
+                        let (status, detail) = match responder
+                            .block_ip_with_recent_count(ip, ttl, &comment, recent_blocks)
+                            .await
+                        {
+                            Ok(BlockOutcome::Executed { detail, .. }) => ("executed", detail),
+                            Ok(BlockOutcome::BlockedByGuardrail { reason }) => {
+                                ("blocked_by_guardrail", reason)
+                            }
+                            Err(err) => ("failed", err.to_string()),
+                        };
+                        if let Ok(action_id) = store
+                            .create_action(&CreateAction {
+                                alert_id,
+                                case_id,
+                                target_ip: ip_str,
+                                action: "block_ip".to_string(),
+                                target_device: device,
+                                ttl_secs: ttl as i64,
+                                status: status.to_string(),
+                                reason: detail.clone(),
+                            })
+                            .await
+                        {
+                            let _ = store
+                                .log_audit(
+                                    "pantau-auto",
+                                    &format!("action.{status}"),
+                                    &format!("action#{action_id}"),
+                                    &detail,
+                                )
+                                .await;
+                        }
+                    }
+                    ResponseMode::NotifyOnly => {}
                 }
-                ResponseMode::NotifyOnly => {}
             }
         }
 

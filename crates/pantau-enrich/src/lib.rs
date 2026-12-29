@@ -196,6 +196,14 @@ impl Enricher {
         self.by_host.len().max(self.by_ip.len())
     }
 
+    /// Returns sorted unique hostnames registered in `assets.yaml` for heartbeat seeding.
+    pub fn asset_hostnames(&self) -> Vec<String> {
+        let mut hosts: Vec<String> = self.by_host.keys().cloned().collect();
+        hosts.sort();
+        hosts.dedup();
+        hosts
+    }
+
     pub fn threat_count(&self) -> usize {
         self.threat_total
     }

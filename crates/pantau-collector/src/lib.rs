@@ -2,6 +2,7 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use pantau_core::RawLog;
@@ -48,6 +49,15 @@ pub enum CollectorError {
 
 /// Runs a UDP syslog listener until the channel closes.
 pub async fn run_udp(addr: SocketAddr, tx: mpsc::Sender<RawLog>) -> Result<(), CollectorError> {
+    run_udp_with_metrics(addr, tx, None).await
+}
+
+/// Runs a UDP syslog listener and optionally increments `dropped_counter` on queue saturation.
+pub async fn run_udp_with_metrics(
+    addr: SocketAddr,
+    tx: mpsc::Sender<RawLog>,
+    dropped_counter: Option<Arc<AtomicU64>>,
+) -> Result<(), CollectorError> {
     let socket = UdpSocket::bind(addr).await.map_err(|source| CollectorError::Bind {
         proto: "UDP",
         addr,
@@ -65,7 +75,7 @@ pub async fn run_udp(addr: SocketAddr, tx: mpsc::Sender<RawLog>) -> Result<(), C
                     if trimmed.is_empty() {
                         continue;
                     }
-                    if !try_enqueue(&tx, RawLog::new(Some(peer.ip()), trimmed)) {
+                    if !try_enqueue(&tx, RawLog::new(Some(peer.ip()), trimmed), dropped_counter.as_deref()) {
                         return Ok(());
                     }
                 }
@@ -88,6 +98,17 @@ pub async fn run_tcp_with_limits(
     addr: SocketAddr,
     tx: mpsc::Sender<RawLog>,
     limits: TcpLimits,
+) -> Result<(), CollectorError> {
+    run_tcp_with_limits_and_metrics(addr, tx, limits, None).await
+}
+
+/// Runs a newline-delimited TCP syslog listener with resource limits and an optional
+/// queue-drop counter for Prometheus observability.
+pub async fn run_tcp_with_limits_and_metrics(
+    addr: SocketAddr,
+    tx: mpsc::Sender<RawLog>,
+    limits: TcpLimits,
+    dropped_counter: Option<Arc<AtomicU64>>,
 ) -> Result<(), CollectorError> {
     let listener = TcpListener::bind(addr)
         .await
@@ -118,6 +139,7 @@ pub async fn run_tcp_with_limits(
                     continue;
                 };
                 let tx = tx.clone();
+                let dropped = dropped_counter.clone();
                 debug!(%peer, "syslog TCP client connected");
                 tokio::spawn(async move {
                     let _permit = permit;
@@ -138,7 +160,7 @@ pub async fn run_tcp_with_limits(
                                 if trimmed.is_empty() {
                                     continue;
                                 }
-                                if !try_enqueue(&tx, RawLog::new(Some(peer.ip()), trimmed)) {
+                                if !try_enqueue(&tx, RawLog::new(Some(peer.ip()), trimmed), dropped.as_deref()) {
                                     break;
                                 }
                             }
@@ -220,10 +242,17 @@ async fn read_bounded_line<R: AsyncBufReadExt + Unpin>(
     }
 }
 
-fn try_enqueue(tx: &mpsc::Sender<RawLog>, raw: RawLog) -> bool {
+fn try_enqueue(
+    tx: &mpsc::Sender<RawLog>,
+    raw: RawLog,
+    dropped_counter: Option<&AtomicU64>,
+) -> bool {
     match tx.try_send(raw) {
         Ok(()) => true,
         Err(TrySendError::Full(_)) => {
+            if let Some(counter) = dropped_counter {
+                counter.fetch_add(1, Ordering::Relaxed);
+            }
             warn!("ingestion queue full, dropping log line");
             true
         }

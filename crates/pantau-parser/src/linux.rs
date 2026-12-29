@@ -56,10 +56,12 @@ pub fn try_parse(body: &str, event: &mut Event) -> bool {
             return true;
         }
         if let Some(caps) = SSH_INVALID_USER_RE.captures(body) {
+            // OpenSSH emits `Invalid user ...` immediately before `Failed password for invalid user ...`
+            // for the same attempt. Keep outcome `Unknown` so threshold/sequence rules don't double-count.
             event.source_type = SourceType::Linux;
             event.category = Category::Authentication;
-            event.action = Some("ssh_login".to_string());
-            event.outcome = Outcome::Failure;
+            event.action = Some("ssh_invalid_user".to_string());
+            event.outcome = Outcome::Unknown;
             event.service = Some("ssh".to_string());
             event.user_name = Some(caps[1].to_string());
             event.src_ip = caps[2].parse().ok();

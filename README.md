@@ -33,14 +33,14 @@ flowchart LR
 
 ## Key Features
 
-- **Multi-Protocol Ingestion:** Async Syslog UDP, newline-delimited Syslog TCP and `POST /api/v1/ingest` HTTP JSON endpoint with bounded queue backpressure.
+- **Multi-Protocol Ingestion:** Async Syslog UDP, bounded/timeout-protected Syslog TCP and `POST /api/v1/ingest` HTTP JSON endpoint with bounded queue backpressure, configurable RFC 3164 `default_timezone` and New Year rollover handling.
 - **Built-in Parsers:** RFC 3164/5424 syslog headers, Linux `sshd`/`sudo`, MikroTik RouterOS (login, firewall, config changes, rogue DHCP), Cisco IOS (`CONFIG_I`, `SEC_LOGIN`) and Nginx/Apache combined access logs.
-- **Asset & Threat Intel Enrichment:** Maps `host.name`, `host.ip` or `dst.ip` to business criticality (`assets.yaml`) and flags `src.ip`/`dst.ip` against IP/CIDR threat feeds (`threat_intel.txt`).
-- **YAML Detection & Correlation Engine:** Supports 5 rule types (`match`, `threshold`, `distinct`, `sequence` and `heartbeat`), weighted 1-100 risk scoring, per-group cooldown, regex matching, URL double-decoding (`http.path.decoded`) and CIDR/not-CIDR filtering.
-- **Guardrailed Active Response:** MikroTik RouterOS v7 REST API IP blocking (`address-list`) protected by a permanent private/management whitelist, mandatory TTL expiration, hourly circuit breaker, approval workflow (`notify_only`, `approval` or `auto`) and dry-run mode by default.
-- **Case Management, SLA & Audit Trail:** Auto-opens cases on Critical alerts, computes acknowledge and containment SLA deadlines by severity, tracks status transitions (`new` -> `triaged` -> `in_progress` -> `contained` -> `resolved` -> `closed`) and records every action in an audit log.
-- **Tamper-Evident Evidence Archive:** Appends every raw log line to a SHA-256 hash-chain JSONL archive verifiable via `pantau verify-archive` for chain-of-custody and compliance audits.
-- **Embedded SOC Dashboard & Observability:** Zero-dependency SOC web console at `http://127.0.0.1:8080/` with optional HTTP Basic Auth and Bearer Token protection plus a Prometheus `/metrics` endpoint.
+- **Asset & Threat Intel Enrichment:** Maps `host.name`, `host.ip` or `dst.ip` to business criticality (`assets.yaml`), flags `src.ip`/`dst.ip` against O(1)/prefix-indexed IP/CIDR threat feeds (`threat_intel.txt`), persists enrichment context to SQLite and seeds `UC-10` heartbeats from registered assets.
+- **YAML Detection & Correlation Engine:** Supports 5 rule types (`match`, `threshold`, `distinct`, `sequence` and `heartbeat`), weighted 1-100 risk scoring, per-group cooldown, bounded correlation bucket eviction, regex matching, URL double-decoding (`http.path.decoded`) and CIDR/not-CIDR filtering.
+- **Guardrailed Active Response:** MikroTik RouterOS v7 REST API IP blocking & rollback (`unblock`) protected by a permanent private/management whitelist, mandatory TTL expiration, SQLite-persisted hourly circuit breaker, action deduplication, strict TLS (with optional custom CA PEM), approval workflow (`notify_only`, `approval` or `auto`) and dry-run mode by default.
+- **Case Management, SLA & Audit Trail:** Auto-opens cases on Critical alerts, monitors both acknowledge and containment SLA deadlines with Telegram escalations, tracks status transitions (`new` -> `triaged` -> `in_progress` -> `contained` -> `resolved` -> `closed`) and records principal-bound actions in an audit log.
+- **Tamper-Evident Evidence Archive:** Appends every raw log line via a buffered SHA-256 hash-chain JSONL archive with size-based rotation and fast tail-seek recovery, verifiable via `pantau verify-archive`, alongside automatic SQLite micro-batching and `retention_days` pruning.
+- **Embedded Offline SOC Dashboard & Observability:** 100% offline/air-gap ready SOC web console at `http://127.0.0.1:8080/` with L1 Analyst / L2 Admin RBAC (Basic Auth & Bearer Token) plus a Prometheus `/metrics` endpoint (`pantau_ingest_dropped_total`, `pantau_parse_unknown_total`, alerts, cases, SLA and blocks).
 - **SOC Governance Ready:** Full 11-step operational workflow documentation (L1 triage, NIST SP 800-61 lifecycle, SLA matrix and UU PDP 3x24h compliance) in [docs/business-process.md](docs/business-process.md).
 
 ## SOC Dashboard Showcase
@@ -185,6 +185,7 @@ pantau alerts
 pantau cases
 pantau actions
 pantau approve 1 --actor engineer-l2
+pantau unblock 1 --actor engineer-l2 --reason "verified benign"
 pantau audit
 pantau report
 
@@ -194,30 +195,31 @@ pantau verify-archive
 
 ## Performance Benchmark
 
-Measured with `pantau bench --events 100000` (release build, single-threaded pipeline executing `parse + enrich + 12 YAML rules` over mixed SSH, MikroTik, Cisco and Nginx logs):
+Measured with `pantau bench` (release build, single-threaded pipeline over mixed SSH, MikroTik, Cisco and Nginx logs):
 
-| Metric | Result |
-| :--- | :--- |
-| **Events Processed** | `100,000` |
-| **Throughput** | `~12,200 events/sec` (single core) |
-| **Average Latency** | `81.98 µs / event` |
+| Mode | Events Processed | Throughput | Avg Latency |
+| :--- | :---: | :---: | :---: |
+| **In-memory pipeline** (`parse + enrich + 12 YAML rules`) | `100,000` | `~12,200 events/sec` | `81.98 µs / event` |
+| **End-to-end with storage** (`+ SQLite WAL batch=256 + SHA-256 archive`) | `10,000` | `~13,800 events/sec` | `72.21 µs / event` |
 
 Reproduce on your own hardware:
 
 ```bash
 cargo run --release -- --assets assets.example.yaml --threat-intel threat_intel.example.txt bench --events 100000
+cargo run --release -- --assets assets.example.yaml --threat-intel threat_intel.example.txt bench --events 10000 --with-storage
 ```
 
 ## REST API & Observability Endpoints
 
-- `GET /` (embedded SOC web dashboard)
+- `GET /` (embedded offline SOC web dashboard)
 - `GET /health` (health check)
 - `GET /metrics` (Prometheus text exposition format)
+- `GET /api/v1/me` (authenticated principal and role)
 - `GET /api/v1/stats` & `GET /api/v1/report/summary`
 - `GET /api/v1/events` & `GET /api/v1/alerts` & `GET /api/v1/rules`
 - `POST /api/v1/ingest` (HTTP JSON single or batch log ingestion)
 - `GET /api/v1/cases`, `POST /api/v1/cases`, `PATCH /api/v1/cases/{id}`
-- `GET /api/v1/actions`, `POST /api/v1/actions/{id}/approve`, `POST /api/v1/actions/{id}/reject`
+- `GET /api/v1/actions`, `POST /api/v1/actions/{id}/approve`, `POST /api/v1/actions/{id}/reject`, `POST /api/v1/actions/{id}/unblock`
 - `GET /api/v1/audit`
 
 ## Workspace Layout

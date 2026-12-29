@@ -98,6 +98,13 @@ pub struct AuditEntry {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct OverdueSla {
+    pub case: StoredCase,
+    /// Either `"acknowledge"` or `"containment"`.
+    pub breach_type: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct ExecutiveReport {
     pub generated_at: String,
     pub total_events: i64,
@@ -292,6 +299,100 @@ impl Store {
         Ok(rows.into_iter().map(map_case).collect())
     }
 
+    /// Returns all active SLA breaches covering both `acknowledge` and `containment` deadlines.
+    pub async fn overdue_sla_cases(&self, now: DateTime<Utc>) -> Result<Vec<OverdueSla>, StoreError> {
+        let now_str = now.to_rfc3339();
+        let mut breaches = Vec::new();
+
+        for case in self.overdue_cases(now).await? {
+            breaches.push(OverdueSla {
+                case,
+                breach_type: "acknowledge",
+            });
+        }
+
+        let contain_rows = sqlx::query(
+            r#"
+            SELECT id, title, severity, status, assignee, alert_id, src_ip, host_name,
+                   sla_ack_due, sla_contain_due, acknowledged_at, contained_at, resolved_at,
+                   notes, pdp_required, created_at, updated_at
+            FROM cases
+            WHERE status IN ('new', 'triaged', 'in_progress')
+              AND contained_at IS NULL
+              AND sla_contain_due < ?1
+            ORDER BY id ASC
+            "#,
+        )
+        .bind(now_str)
+        .fetch_all(&self.pool)
+        .await?;
+
+        for row in contain_rows {
+            breaches.push(OverdueSla {
+                case: map_case(row),
+                breach_type: "containment",
+            });
+        }
+
+        Ok(breaches)
+    }
+
+    /// Returns `true` if `target_ip` already has a pending block approval or an active
+    /// non-expired executed block (not yet unblocked).
+    pub async fn has_active_block_action(
+        &self,
+        target_ip: &str,
+        now: DateTime<Utc>,
+    ) -> Result<bool, StoreError> {
+        let rows = sqlx::query(
+            r#"
+            SELECT status, ttl_secs, decided_at
+            FROM response_actions
+            WHERE action = 'block_ip'
+              AND target_ip = ?1
+              AND status IN ('pending_approval', 'executed')
+            "#,
+        )
+        .bind(target_ip)
+        .fetch_all(&self.pool)
+        .await?;
+
+        for r in rows {
+            let status: String = r.get("status");
+            if status == "pending_approval" {
+                return Ok(true);
+            }
+            let ttl_secs: i64 = r.get("ttl_secs");
+            if let Some(decided_raw) = r.get::<Option<String>, _>("decided_at")
+                && let Ok(decided) = DateTime::parse_from_rfc3339(&decided_raw)
+                && decided.with_timezone(&Utc) + Duration::seconds(ttl_secs.max(60)) > now
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Counts `block_ip` actions executed since `since` (used for persistent circuit breaking).
+    pub async fn recent_executed_blocks_count(
+        &self,
+        since: DateTime<Utc>,
+    ) -> Result<usize, StoreError> {
+        let cnt: i64 = sqlx::query_scalar(
+            r#"
+            SELECT COUNT(*) FROM response_actions
+            WHERE action = 'block_ip'
+              AND status = 'executed'
+              AND decided_at IS NOT NULL
+              AND decided_at >= ?1
+            "#,
+        )
+        .bind(since.to_rfc3339())
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(cnt.max(0) as usize)
+    }
+
     pub async fn create_action(&self, req: &CreateAction) -> Result<i64, StoreError> {
         let now = Utc::now().to_rfc3339();
         let res = sqlx::query(
@@ -440,7 +541,13 @@ impl Store {
         .await?;
 
         let now = Utc::now();
-        let overdue_sla_cases = self.overdue_cases(now).await?.len() as i64;
+        let overdue_sla_cases = self
+            .overdue_sla_cases(now)
+            .await?
+            .into_iter()
+            .map(|b| b.case.id)
+            .collect::<std::collections::HashSet<_>>()
+            .len() as i64;
 
         let pending_actions: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM response_actions WHERE status = 'pending_approval'",

@@ -458,7 +458,7 @@
       color: #a7f3d0;
       border-color: var(--ok-border);
     }
-    .st-rejected, .st-closed, .st-false_positive {
+    .st-rejected, .st-closed, .st-false_positive, .st-unblocked {
       background: rgba(51, 65, 85, 0.45);
       color: #cbd5e1;
       border-color: rgba(100, 116, 139, 0.45);
@@ -642,7 +642,7 @@
 
     const VALID_SEVS = new Set(['critical', 'high', 'medium', 'low']);
     const VALID_STATUSES = new Set([
-      'pending_approval', 'executed', 'rejected', 'blocked_by_guardrail', 'failed',
+      'pending_approval', 'executed', 'rejected', 'unblocked', 'blocked_by_guardrail', 'failed',
       'new', 'triaged', 'in_progress', 'contained', 'resolved', 'closed', 'false_positive'
     ]);
 
@@ -796,7 +796,10 @@
                 ? `<button type="button" class="btn btn-approve btn-sm" data-action="decide" data-id="${Number(a.id)}" data-verb="approve">Approve</button>
                    <button type="button" class="btn btn-reject btn-sm" data-action="decide" data-id="${Number(a.id)}" data-verb="reject">Reject</button>`
                 : `<span class="cell-muted">Admin / L2 required</span>`)
-            : `<span class="cell-muted">${esc(a.decided_by || '-')}</span>`}</td>
+            : (a.status === 'executed' && canApprove
+                ? `<span class="cell-muted" style="margin-right:8px">${esc(a.decided_by || '-')}</span>
+                   <button type="button" class="btn btn-secondary btn-sm" data-action="decide" data-id="${Number(a.id)}" data-verb="unblock">Unblock</button>`
+                : `<span class="cell-muted">${esc(a.decided_by || '-')}</span>`)}</td>
         </tr>`).join('') + `</tbody></table></div>`;
     }
 
@@ -840,16 +843,22 @@
       }
       el.innerHTML = `<table>
         <thead>
-          <tr><th>ID</th><th>Timestamp</th><th>Source</th><th>Category</th><th>Src IP</th><th>Message</th></tr>
+          <tr><th>ID</th><th>Timestamp</th><th>Source</th><th>Category</th><th>Src IP</th><th>Context</th><th>Message</th></tr>
         </thead><tbody>` +
-        events.map((e) => `<tr>
+        events.map((e) => {
+          const ctx = [];
+          if (e.asset_name) ctx.push(`<span class="chip">${esc(e.asset_name)}</span>`);
+          if (e.threat_intel_match) ctx.push(`<span class="badge sev-critical">TI: ${esc(e.threat_intel_source || 'match')}</span>`);
+          return `<tr>
           <td class="cell-muted">#${Number(e.id)}</td>
           <td class="mono cell-muted nowrap">${shortTs(e.timestamp)}</td>
           <td><span class="chip">${esc(e.source_type)}</span></td>
           <td>${esc(e.category)}</td>
           <td class="mono cell-sky">${esc(e.src_ip || '-')}</td>
+          <td>${ctx.length ? ctx.join(' ') : '<span class="cell-muted">-</span>'}</td>
           <td class="mono truncate" title="${esc(e.message)}">${esc(e.message)}</td>
-        </tr>`).join('') + `</tbody></table>`;
+        </tr>`;
+        }).join('') + `</tbody></table>`;
     }
 
     async function loadRules() {
@@ -942,14 +951,15 @@
       } else if (action === 'decide') {
         const id = Number(btn.dataset.id);
         const verb = btn.dataset.verb;
-        if (verb !== 'approve' && verb !== 'reject') return;
+        if (verb !== 'approve' && verb !== 'reject' && verb !== 'unblock') return;
         try {
           await apiJson(`/api/v1/actions/${id}/${verb}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({}),
           });
-          showToast(`Action #${id} ${verb === 'approve' ? 'approved and executed' : 'rejected'}`);
+          const label = verb === 'approve' ? 'approved and executed' : verb === 'unblock' ? 'unblocked' : 'rejected';
+          showToast(`Action #${id} ${label}`);
           refreshAll();
         } catch (err) {
           showError(`Action #${id} failed: ` + err.message);

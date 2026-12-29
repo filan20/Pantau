@@ -8,8 +8,8 @@ use std::str::FromStr;
 
 pub use archive::{ArchiveRecord, GENESIS_HASH, HashChainArchive, VerifyReport};
 pub use ops::{
-    AuditEntry, CreateAction, CreateCase, ExecutiveReport, StoredAction, StoredCase, UpdateCase,
-    VALID_CASE_STATUSES, sla_deadlines,
+    AuditEntry, CreateAction, CreateCase, ExecutiveReport, OverdueSla, StoredAction, StoredCase,
+    UpdateCase, VALID_CASE_STATUSES, sla_deadlines,
 };
 
 use pantau_core::{Alert, Event, Severity};
@@ -47,6 +47,10 @@ pub struct StoredEvent {
     pub outcome: String,
     pub src_ip: Option<String>,
     pub user_name: Option<String>,
+    pub asset_name: Option<String>,
+    pub asset_criticality: Option<String>,
+    pub threat_intel_match: bool,
+    pub threat_intel_source: Option<String>,
     pub message: String,
     pub raw: String,
 }
@@ -137,6 +141,10 @@ impl Store {
                 http_path   TEXT,
                 http_status INTEGER,
                 user_agent  TEXT,
+                asset_name  TEXT,
+                asset_criticality TEXT,
+                threat_intel_match INTEGER NOT NULL DEFAULT 0,
+                threat_intel_source TEXT,
                 message     TEXT NOT NULL,
                 raw         TEXT NOT NULL
             );
@@ -212,6 +220,37 @@ impl Store {
         )
         .execute(&self.pool)
         .await?;
+        self.migrate_events_enrichment_columns().await?;
+        Ok(())
+    }
+
+    /// Ensures existing SQLite databases created prior to v0.3.0 gain enrichment columns.
+    async fn migrate_events_enrichment_columns(&self) -> Result<(), StoreError> {
+        let rows = sqlx::query("PRAGMA table_info(events)")
+            .fetch_all(&self.pool)
+            .await?;
+        let existing: std::collections::HashSet<String> =
+            rows.into_iter().map(|r| r.get::<String, _>("name")).collect();
+
+        for (col, ddl) in [
+            ("asset_name", "ALTER TABLE events ADD COLUMN asset_name TEXT"),
+            (
+                "asset_criticality",
+                "ALTER TABLE events ADD COLUMN asset_criticality TEXT",
+            ),
+            (
+                "threat_intel_match",
+                "ALTER TABLE events ADD COLUMN threat_intel_match INTEGER NOT NULL DEFAULT 0",
+            ),
+            (
+                "threat_intel_source",
+                "ALTER TABLE events ADD COLUMN threat_intel_source TEXT",
+            ),
+        ] {
+            if !existing.contains(col) {
+                sqlx::query(ddl).execute(&self.pool).await?;
+            }
+        }
         Ok(())
     }
 
@@ -278,7 +317,7 @@ impl Store {
 
     pub async fn search_events(&self, q: &EventQuery) -> Result<Vec<StoredEvent>, StoreError> {
         let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(
-            "SELECT id, timestamp, source_type, host_name, category, outcome, src_ip, user_name, message, raw FROM events WHERE 1=1",
+            "SELECT id, timestamp, source_type, host_name, category, outcome, src_ip, user_name, asset_name, asset_criticality, threat_intel_match, threat_intel_source, message, raw FROM events WHERE 1=1",
         );
 
         if let Some(src) = &q.source_type {
@@ -314,6 +353,10 @@ impl Store {
                 outcome: r.get("outcome"),
                 src_ip: r.get("src_ip"),
                 user_name: r.get("user_name"),
+                asset_name: r.get("asset_name"),
+                asset_criticality: r.get("asset_criticality"),
+                threat_intel_match: r.get::<i64, _>("threat_intel_match") != 0,
+                threat_intel_source: r.get("threat_intel_source"),
                 message: r.get("message"),
                 raw: r.get("raw"),
             })
@@ -373,12 +416,14 @@ fn bind_event_insert(event: &Event) -> sqlx::query::Query<'_, Sqlite, sqlx::sqli
             timestamp, ingest_time, source_type, host_name, host_ip, app,
             category, action, outcome, src_ip, src_port, dst_ip, dst_port,
             protocol, service, user_name, http_method, http_path, http_status,
-            user_agent, message, raw
+            user_agent, asset_name, asset_criticality, threat_intel_match, threat_intel_source,
+            message, raw
         ) VALUES (
             ?1, ?2, ?3, ?4, ?5, ?6,
             ?7, ?8, ?9, ?10, ?11, ?12, ?13,
             ?14, ?15, ?16, ?17, ?18, ?19,
-            ?20, ?21, ?22
+            ?20, ?21, ?22, ?23, ?24,
+            ?25, ?26
         )
         "#,
     )
@@ -402,6 +447,10 @@ fn bind_event_insert(event: &Event) -> sqlx::query::Query<'_, Sqlite, sqlx::sqli
     .bind(&event.http_path)
     .bind(event.http_status.map(i64::from))
     .bind(&event.user_agent)
+    .bind(&event.asset_name)
+    .bind(event.asset_criticality.map(|c| c.as_str()))
+    .bind(i64::from(event.threat_intel_match))
+    .bind(&event.threat_intel_source)
     .bind(&event.message)
     .bind(&event.raw)
 }
@@ -487,5 +536,97 @@ mod tests {
 
         let audit = store.list_audit(10).await.unwrap();
         assert_eq!(audit.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn persists_enrichment_deduplicates_actions_and_tracks_containment_sla() {
+        let store = Store::open_in_memory().await.unwrap();
+        let mut ev = Event::from_raw(&RawLog::new(None, "web attack"));
+        ev.source_type = SourceType::Web;
+        ev.src_ip = Some("203.0.113.99".parse().unwrap());
+        ev.asset_name = Some("Academic Portal".to_string());
+        ev.asset_criticality = Some(pantau_core::Criticality::Critical);
+        ev.threat_intel_match = true;
+        ev.threat_intel_source = Some("abuse-ch".to_string());
+
+        store.insert_event(&ev).await.unwrap();
+        let found = store.search_events(&EventQuery::default()).await.unwrap();
+        assert_eq!(found[0].asset_name.as_deref(), Some("Academic Portal"));
+        assert_eq!(found[0].asset_criticality.as_deref(), Some("critical"));
+        assert!(found[0].threat_intel_match);
+        assert_eq!(found[0].threat_intel_source.as_deref(), Some("abuse-ch"));
+
+        // Action deduplication & persistent recent block count.
+        let now = chrono::Utc::now();
+        assert!(!store.has_active_block_action("203.0.113.99", now).await.unwrap());
+        let act_id = store
+            .create_action(&CreateAction {
+                alert_id: None,
+                case_id: None,
+                target_ip: "203.0.113.99".to_string(),
+                action: "block_ip".to_string(),
+                target_device: "mikrotik-dry-run".to_string(),
+                ttl_secs: 3600,
+                status: "pending_approval".to_string(),
+                reason: "test".to_string(),
+            })
+            .await
+            .unwrap();
+        assert!(store.has_active_block_action("203.0.113.99", now).await.unwrap());
+
+        store
+            .update_action_status(act_id, "executed", "blocked", "l2-admin")
+            .await
+            .unwrap();
+        assert!(store.has_active_block_action("203.0.113.99", now).await.unwrap());
+        assert_eq!(
+            store
+                .recent_executed_blocks_count(now - chrono::Duration::hours(1))
+                .await
+                .unwrap(),
+            1
+        );
+
+        store
+            .update_action_status(act_id, "unblocked", "false positive", "l2-admin")
+            .await
+            .unwrap();
+        assert!(!store.has_active_block_action("203.0.113.99", now).await.unwrap());
+
+        // Containment SLA breach detection even after case is acknowledged (`triaged`).
+        let case = store
+            .create_case(
+                &CreateCase {
+                    title: "Critical incident".to_string(),
+                    severity: Severity::Critical,
+                    alert_id: None,
+                    src_ip: None,
+                    host_name: None,
+                    assignee: None,
+                    notes: None,
+                    pdp_required: false,
+                },
+                "pantau-auto",
+            )
+            .await
+            .unwrap();
+        store
+            .update_case(
+                case.id,
+                &UpdateCase {
+                    status: Some("triaged".to_string()),
+                    ..Default::default()
+                },
+                "l1-analyst",
+            )
+            .await
+            .unwrap();
+
+        let breaches = store
+            .overdue_sla_cases(now + chrono::Duration::hours(2))
+            .await
+            .unwrap();
+        assert_eq!(breaches.len(), 1);
+        assert_eq!(breaches[0].breach_type, "containment");
     }
 }

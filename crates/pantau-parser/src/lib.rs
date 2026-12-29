@@ -239,4 +239,20 @@ mod tests {
         assert!(parse_utc_offset("WIB").is_err());
         assert!(parse_utc_offset("+25:00").is_err());
     }
+
+    #[test]
+    fn openssh_invalid_user_notice_does_not_double_count_as_failure() {
+        let notice = parse(&RawLog::new(
+            None,
+            "<38>Dec 22 09:10:11 web-01 sshd[4210]: Invalid user admin from 203.0.113.45 port 51234",
+        ));
+        let failed = parse(&RawLog::new(
+            None,
+            "<38>Dec 22 09:10:11 web-01 sshd[4210]: Failed password for invalid user admin from 203.0.113.45 port 51234 ssh2",
+        ));
+        assert_eq!(notice.source_type, SourceType::Linux);
+        assert_eq!(notice.action.as_deref(), Some("ssh_invalid_user"));
+        assert_eq!(notice.outcome, Outcome::Unknown);
+        assert_eq!(failed.outcome, Outcome::Failure);
+    }
 }

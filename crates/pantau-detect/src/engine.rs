@@ -245,6 +245,36 @@ impl Engine {
         alerts
     }
 
+    /// Pre-populates `heartbeat` rules grouped by `host.name` using registered asset hostnames
+    /// so devices that are already silent at startup still trigger `UC-10` after `window`.
+    pub fn seed_heartbeats(&mut self, hostnames: &[String], now: DateTime<Utc>) -> usize {
+        let mut seeded = 0usize;
+        for rule in &self.rules {
+            if rule.spec.rule_type != RuleType::Heartbeat {
+                continue;
+            }
+            if rule.spec.group_by.as_slice() != ["host.name"] {
+                continue;
+            }
+            for host in hostnames {
+                let mut group = BTreeMap::new();
+                group.insert("host.name".to_string(), host.clone());
+                let group_key = format_group_key(&group);
+                let state_key = (rule.spec.id.clone(), group_key);
+                if let std::collections::hash_map::Entry::Vacant(e) = self.state.entry(state_key) {
+                    e.insert(Bucket {
+                        last_seen: Some(now),
+                        last_activity: Some(now),
+                        group,
+                        ..Default::default()
+                    });
+                    seeded += 1;
+                }
+            }
+        }
+        seeded
+    }
+
     /// Checks all `heartbeat` rules and fires alerts for tracked sources silent past `window`.
     pub fn check_heartbeats(&mut self, now: DateTime<Utc>) -> Vec<Alert> {
         let mut alerts = Vec::new();
@@ -752,5 +782,33 @@ filter:
         let evicted = engine.prune_expired(t0 + ChronoDuration::minutes(10));
         assert!(evicted > 0);
         assert_eq!(engine.bucket_count(), 1);
+    }
+
+    #[test]
+    fn seeded_heartbeat_fires_even_when_host_never_sends_a_log() {
+        let yaml = r#"
+id: UC-10
+name: Silent Log Source
+severity: high
+mitre: [T1070]
+type: heartbeat
+group_by: [host.name]
+window: 15m
+cooldown: 30m
+filter:
+  source.type: [mikrotik, cisco, linux]
+"#;
+        let spec: RuleSpec = serde_yaml::from_str(yaml).unwrap();
+        let mut engine = Engine::new(vec![spec]).unwrap();
+
+        let t0 = Utc::now();
+        let seeded = engine.seed_heartbeats(&["core-rtr".to_string()], t0);
+        assert_eq!(seeded, 1);
+
+        assert!(engine.check_heartbeats(t0 + ChronoDuration::minutes(10)).is_empty());
+        let fired = engine.check_heartbeats(t0 + ChronoDuration::minutes(16));
+        assert_eq!(fired.len(), 1);
+        assert_eq!(fired[0].rule_id, "UC-10");
+        assert_eq!(fired[0].group.get("host.name").map(String::as_str), Some("core-rtr"));
     }
 }

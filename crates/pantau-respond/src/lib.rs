@@ -180,6 +180,20 @@ impl Responder {
         ttl_secs: u64,
         comment: &str,
     ) -> Result<BlockOutcome, RespondError> {
+        self.block_ip_with_recent_count(ip, ttl_secs, comment, 0)
+            .await
+    }
+
+    /// Attempts to block `ip` while also incorporating `persisted_recent_count`
+    /// (blocks recorded in SQLite during the last hour) so the hourly circuit breaker
+    /// persists across daemon restarts and CLI `pantau approve` calls.
+    pub async fn block_ip_with_recent_count(
+        &self,
+        ip: IpAddr,
+        ttl_secs: u64,
+        comment: &str,
+        persisted_recent_count: usize,
+    ) -> Result<BlockOutcome, RespondError> {
         if self.is_whitelisted(ip) {
             return Ok(BlockOutcome::BlockedByGuardrail {
                 reason: format!("IP {ip} is protected by whitelist"),
@@ -199,10 +213,11 @@ impl Responder {
                     break;
                 }
             }
-            if guard.len() >= self.cfg.max_blocks_per_hour {
+            let effective_recent = guard.len().max(persisted_recent_count);
+            if effective_recent >= self.cfg.max_blocks_per_hour {
                 return Ok(BlockOutcome::BlockedByGuardrail {
                     reason: format!(
-                        "circuit breaker tripped ({} blocks in the last hour)",
+                        "circuit breaker tripped ({effective_recent}/{} blocks in the last hour)",
                         self.cfg.max_blocks_per_hour
                     ),
                 });
@@ -255,6 +270,77 @@ impl Responder {
             self.cfg.address_list, ip, timeout
         );
         info!(%ip, %timeout, %base, "MikroTik block executed");
+        Ok(BlockOutcome::Executed {
+            dry_run: false,
+            detail,
+        })
+    }
+
+    /// Removes `ip` from the configured MikroTik address-list (rollback for false positives).
+    pub async fn unblock_ip(&self, ip: IpAddr, reason: &str) -> Result<BlockOutcome, RespondError> {
+        if self.cfg.dry_run || self.cfg.mikrotik_url.is_none() {
+            let detail = format!(
+                "[dry-run] MikroTik address-list `{}` -= {} (reason=\"{}\")",
+                self.cfg.address_list, ip, reason
+            );
+            info!(%ip, list = %self.cfg.address_list, "dry-run unblock executed");
+            return Ok(BlockOutcome::Executed {
+                dry_run: true,
+                detail,
+            });
+        }
+
+        #[derive(Deserialize)]
+        struct RouterOsEntry {
+            #[serde(rename = ".id")]
+            id: String,
+        }
+
+        let base = self
+            .cfg
+            .mikrotik_url
+            .as_deref()
+            .unwrap()
+            .trim_end_matches('/');
+        let list_url = format!("{base}/rest/ip/firewall/address-list");
+
+        let mut query_req = self
+            .client
+            .get(&list_url)
+            .query(&[("list", self.cfg.address_list.as_str()), ("address", &ip.to_string())]);
+        if let Some(user) = &self.cfg.mikrotik_user {
+            query_req = query_req.basic_auth(user, self.cfg.mikrotik_pass.as_deref());
+        }
+
+        let resp = query_req.send().await?;
+        if !resp.status().is_success() {
+            let status = resp.status().as_u16();
+            let body = resp.text().await.unwrap_or_default();
+            return Err(RespondError::Api { status, body });
+        }
+
+        let entries: Vec<RouterOsEntry> = resp.json().await?;
+        let mut removed = 0usize;
+        for entry in entries {
+            let del_url = format!("{list_url}/{}", entry.id);
+            let mut del_req = self.client.delete(&del_url);
+            if let Some(user) = &self.cfg.mikrotik_user {
+                del_req = del_req.basic_auth(user, self.cfg.mikrotik_pass.as_deref());
+            }
+            let del_resp = del_req.send().await?;
+            if !del_resp.status().is_success() {
+                let status = del_resp.status().as_u16();
+                let body = del_resp.text().await.unwrap_or_default();
+                return Err(RespondError::Api { status, body });
+            }
+            removed += 1;
+        }
+
+        let detail = format!(
+            "MikroTik `{base}` address-list `{}` -= {} ({removed} entry removed; {reason})",
+            self.cfg.address_list, ip
+        );
+        info!(%ip, removed, %base, "MikroTik unblock executed");
         Ok(BlockOutcome::Executed {
             dry_run: false,
             detail,
@@ -321,5 +407,26 @@ mod tests {
         };
         let err = Responder::new(bad).err().expect("missing CA cert must error");
         assert!(matches!(err, RespondError::CaCert { .. }));
+    }
+
+    #[tokio::test]
+    async fn persisted_recent_count_trips_circuit_breaker_and_unblock_works_in_dry_run() {
+        let cfg = ResponderConfig {
+            max_blocks_per_hour: 5,
+            ..Default::default()
+        };
+        let responder = Responder::new(cfg).unwrap();
+
+        let tripped = responder
+            .block_ip_with_recent_count("203.0.113.88".parse().unwrap(), 3600, "test", 5)
+            .await
+            .unwrap();
+        assert!(matches!(tripped, BlockOutcome::BlockedByGuardrail { .. }));
+
+        let unblocked = responder
+            .unblock_ip("203.0.113.88".parse().unwrap(), "false positive")
+            .await
+            .unwrap();
+        assert!(matches!(unblocked, BlockOutcome::Executed { dry_run: true, .. }));
     }
 }

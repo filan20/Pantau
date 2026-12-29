@@ -107,16 +107,30 @@ impl Notifier {
         if alert.severity < cfg.min_severity {
             return;
         }
-        if let Err(err) = self.send_telegram(cfg, alert).await {
+        if let Err(err) = self.send_telegram_html(cfg, Self::format_telegram(alert)).await {
             warn!(rule_id = %alert.rule_id, %err, "failed to deliver Telegram alert");
         }
     }
 
-    async fn send_telegram(&self, cfg: &TelegramConfig, alert: &Alert) -> Result<(), NotifyError> {
+    /// Sends a preformatted HTML operational notification (such as SLA breach escalations)
+    /// when Telegram is enabled and `severity >= min_severity`.
+    pub async fn notify_text(&self, severity: Severity, html_text: &str) {
+        let Some(cfg) = &self.telegram else {
+            return;
+        };
+        if severity < cfg.min_severity {
+            return;
+        }
+        if let Err(err) = self.send_telegram_html(cfg, html_text.to_string()).await {
+            warn!(%err, "failed to deliver Telegram operational notification");
+        }
+    }
+
+    async fn send_telegram_html(&self, cfg: &TelegramConfig, text: String) -> Result<(), NotifyError> {
         let url = format!("https://api.telegram.org/bot{}/sendMessage", cfg.bot_token);
         let payload = SendMessagePayload {
             chat_id: &cfg.chat_id,
-            text: Self::format_telegram(alert),
+            text,
             parse_mode: "HTML",
             disable_web_page_preview: true,
         };
