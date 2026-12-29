@@ -10,12 +10,15 @@
 <38>Dec 22 09:01:09 app-srv-01 sshd[4205]: Failed password for root from 203.0.113.45 port 51205 ssh2
 <38>Dec 22 09:01:12 app-srv-01 sshd[4206]: Accepted password for root from 203.0.113.45 port 51206 ssh2
 
-# UC-03 + UC-03B: MikroTik Winbox brute force from outside management subnet
+# UC-03: MikroTik Winbox brute force from 198.51.100.88
 <134>Dec 22 09:02:01 core-rtr system,error,critical: login failure for user admin from 198.51.100.88 via winbox
 <134>Dec 22 09:02:04 core-rtr system,error,critical: login failure for user admin from 198.51.100.88 via winbox
 <134>Dec 22 09:02:07 core-rtr system,error,critical: login failure for user netops from 198.51.100.88 via winbox
 <134>Dec 22 09:02:10 core-rtr system,error,critical: login failure for user admin from 198.51.100.88 via winbox
 <134>Dec 22 09:02:13 core-rtr system,error,critical: login failure for user admin from 198.51.100.88 via winbox
+
+# UC-03B: Successful MikroTik admin login from outside management subnet
+<134>Dec 22 09:02:30 core-rtr system,info,account: user netops logged in from 198.51.100.90 via winbox
 
 # UC-04: Cisco switch configuration change
 <189>Dec 22 09:05:00 dist-sw-01 %SYS-5-CONFIG_I: Configured from console by netadmin on vty0 (10.10.50.12)

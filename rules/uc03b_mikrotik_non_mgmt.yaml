@@ -1,6 +1,6 @@
 id: UC-03B
 name: MikroTik Admin Login Outside Management Subnet
-description: MikroTik login activity originating from outside RFC1918 management subnets.
+description: Successful MikroTik admin login originating from outside RFC1918 management subnets.
 severity: high
 mitre:
   - T1078
@@ -12,6 +12,7 @@ cooldown: 15m
 filter:
   source.type: mikrotik
   event.category: authentication
+  event.outcome: success
   src.ip|not_cidr:
     - 10.0.0.0/8
     - 172.16.0.0/12

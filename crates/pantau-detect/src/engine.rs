@@ -561,4 +561,47 @@ filter:
         assert_eq!(fired.len(), 1);
         assert_eq!(fired[0].rule_id, "UC-10");
     }
+
+    #[test]
+    fn mikrotik_non_mgmt_rule_only_fires_on_successful_external_login() {
+        let yaml = r#"
+id: UC-03B
+name: MikroTik Admin Login Outside Management Subnet
+severity: high
+mitre: [T1078]
+type: match
+group_by: [src.ip, host.name]
+cooldown: 15m
+filter:
+  source.type: mikrotik
+  event.category: authentication
+  event.outcome: success
+  src.ip|not_cidr:
+    - 10.0.0.0/8
+    - 172.16.0.0/12
+    - 192.168.0.0/16
+"#;
+        let spec: RuleSpec = serde_yaml::from_str(yaml).unwrap();
+        let mut engine = Engine::new(vec![spec]).unwrap();
+
+        let mut fail_ext = Event::from_raw(&RawLog::new(None, "login failure"));
+        fail_ext.source_type = SourceType::Mikrotik;
+        fail_ext.category = Category::Authentication;
+        fail_ext.outcome = Outcome::Failure;
+        fail_ext.src_ip = Some("198.51.100.88".parse().unwrap());
+        fail_ext.host_name = Some("core-rtr".to_string());
+        assert!(engine.evaluate(&fail_ext).is_empty());
+
+        let mut ok_mgmt = fail_ext.clone();
+        ok_mgmt.outcome = Outcome::Success;
+        ok_mgmt.src_ip = Some("10.10.50.12".parse().unwrap());
+        assert!(engine.evaluate(&ok_mgmt).is_empty());
+
+        let mut ok_ext = fail_ext;
+        ok_ext.outcome = Outcome::Success;
+        ok_ext.src_ip = Some("198.51.100.90".parse().unwrap());
+        let fired = engine.evaluate(&ok_ext);
+        assert_eq!(fired.len(), 1);
+        assert_eq!(fired[0].rule_id, "UC-03B");
+    }
 }
