@@ -9,15 +9,18 @@
 //!    unless explicitly configured.
 
 use std::collections::VecDeque;
+use std::fs;
 use std::net::IpAddr;
+use std::path::PathBuf;
 use std::sync::Mutex;
+use std::time::Duration as StdDuration;
 
 use chrono::{DateTime, Duration, Utc};
 use ipnet::IpNet;
-use reqwest::Client;
+use reqwest::{Certificate, Client};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use tracing::info;
+use tracing::{info, warn};
 
 #[derive(Debug, Error)]
 pub enum RespondError {
@@ -27,6 +30,8 @@ pub enum RespondError {
         #[source]
         source: ipnet::AddrParseError,
     },
+    #[error("failed to load MikroTik CA certificate `{path}`: {message}")]
+    CaCert { path: PathBuf, message: String },
     #[error("HTTP request to MikroTik failed: {0}")]
     Http(#[from] reqwest::Error),
     #[error("MikroTik API returned status {status}: {body}")]
@@ -48,6 +53,10 @@ pub struct ResponderConfig {
     pub mikrotik_url: Option<String>,
     pub mikrotik_user: Option<String>,
     pub mikrotik_pass: Option<String>,
+    /// Allow self-signed / untrusted TLS certificates on RouterOS (default: false).
+    pub mikrotik_insecure_tls: bool,
+    /// Optional path to a custom PEM CA certificate for verifying RouterOS TLS.
+    pub mikrotik_ca_cert: Option<PathBuf>,
     pub address_list: String,
     pub default_ttl_secs: u64,
     pub max_blocks_per_hour: usize,
@@ -62,6 +71,8 @@ impl Default for ResponderConfig {
             mikrotik_url: None,
             mikrotik_user: None,
             mikrotik_pass: None,
+            mikrotik_insecure_tls: false,
+            mikrotik_ca_cert: None,
             address_list: "pantau-block".to_string(),
             default_ttl_secs: 86_400,
             max_blocks_per_hour: 20,
@@ -116,9 +127,23 @@ impl Responder {
             whitelist.push(net);
         }
 
-        let client = Client::builder()
-            .danger_accept_invalid_certs(true)
-            .build()?;
+        let mut builder = Client::builder().timeout(StdDuration::from_secs(10));
+        if cfg.mikrotik_insecure_tls {
+            warn!("MikroTik TLS certificate verification is disabled (`mikrotik_insecure_tls = true`)");
+            builder = builder.danger_accept_invalid_certs(true);
+        }
+        if let Some(ca_path) = &cfg.mikrotik_ca_cert {
+            let pem = fs::read(ca_path).map_err(|err| RespondError::CaCert {
+                path: ca_path.clone(),
+                message: err.to_string(),
+            })?;
+            let cert = Certificate::from_pem(&pem).map_err(|err| RespondError::CaCert {
+                path: ca_path.clone(),
+                message: err.to_string(),
+            })?;
+            builder = builder.add_root_certificate(cert);
+        }
+        let client = builder.build()?;
 
         Ok(Self {
             cfg,
@@ -282,5 +307,19 @@ mod tests {
         assert!(matches!(r1, BlockOutcome::Executed { dry_run: true, .. }));
         assert!(matches!(r2, BlockOutcome::Executed { dry_run: true, .. }));
         assert!(matches!(r3, BlockOutcome::BlockedByGuardrail { .. }));
+    }
+
+    #[test]
+    fn defaults_to_strict_tls_and_rejects_missing_ca_cert() {
+        let cfg = ResponderConfig::default();
+        assert!(!cfg.mikrotik_insecure_tls);
+        assert!(cfg.mikrotik_ca_cert.is_none());
+
+        let bad = ResponderConfig {
+            mikrotik_ca_cert: Some(PathBuf::from("nonexistent-ca.pem")),
+            ..Default::default()
+        };
+        let err = Responder::new(bad).err().expect("missing CA cert must error");
+        assert!(matches!(err, RespondError::CaCert { .. }));
     }
 }

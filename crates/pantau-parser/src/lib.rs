@@ -6,13 +6,63 @@ mod mikrotik;
 mod syslog;
 mod web;
 
+use chrono::FixedOffset;
 use pantau_core::{Event, RawLog};
 
-/// Parses a `RawLog` into a normalized `Event`.
+/// Parses a UTC offset specification such as `"UTC"`, `"Z"`, `"+07:00"`, `"-05:00"`, or `"+0700"`.
+pub fn parse_utc_offset(spec: &str) -> Result<FixedOffset, String> {
+    let s = spec.trim();
+    if s.eq_ignore_ascii_case("UTC") || s.eq_ignore_ascii_case("Z") {
+        return FixedOffset::east_opt(0).ok_or_else(|| "invalid UTC offset".to_string());
+    }
+
+    let (sign, rest) = if let Some(r) = s.strip_prefix('+') {
+        (1i32, r)
+    } else if let Some(r) = s.strip_prefix('-') {
+        (-1i32, r)
+    } else {
+        return Err(format!(
+            "invalid timezone offset `{spec}`: expected `UTC`, `Z`, or `±HH:MM`"
+        ));
+    };
+
+    let (h_str, m_str) = if let Some((h, m)) = rest.split_once(':') {
+        (h, m)
+    } else if rest.len() == 4 {
+        rest.split_at(2)
+    } else {
+        return Err(format!(
+            "invalid timezone offset `{spec}`: expected `±HH:MM` or `±HHMM`"
+        ));
+    };
+
+    let hours: i32 = h_str
+        .parse()
+        .map_err(|_| format!("invalid timezone hours in `{spec}`"))?;
+    let mins: i32 = m_str
+        .parse()
+        .map_err(|_| format!("invalid timezone minutes in `{spec}`"))?;
+
+    if !(0..=14).contains(&hours) || !(0..=59).contains(&mins) {
+        return Err(format!("timezone offset `{spec}` out of range"));
+    }
+
+    let total_secs = sign * (hours * 3600 + mins * 60);
+    FixedOffset::east_opt(total_secs)
+        .ok_or_else(|| format!("timezone offset `{spec}` out of valid FixedOffset range"))
+}
+
+/// Parses a `RawLog` into a normalized `Event`, assuming UTC for RFC 3164 timestamps.
 ///
 /// If no specialized parser recognizes the log format, the syslog header (if
 /// present) is still extracted and the event is returned with `SourceType::Unknown`.
 pub fn parse(raw: &RawLog) -> Event {
+    parse_with_offset(raw, FixedOffset::east_opt(0).expect("valid UTC offset"))
+}
+
+/// Parses a `RawLog` into a normalized `Event`, interpreting RFC 3164 timestamps
+/// (which omit timezone) with `default_offset`.
+pub fn parse_with_offset(raw: &RawLog, default_offset: FixedOffset) -> Event {
     let mut event = Event::from_raw(raw);
 
     // Try web access log directly first (often shipped without a syslog header).
@@ -21,7 +71,7 @@ pub fn parse(raw: &RawLog) -> Event {
     }
 
     // Strip RFC 3164 / RFC 5424 syslog envelope if present.
-    let body = syslog::extract_header(&raw.data, &mut event);
+    let body = syslog::extract_header_with_offset(&raw.data, &mut event, default_offset);
 
     // Try specialized parsers in order of specificity.
     if web::try_parse(body, &mut event) {
@@ -135,5 +185,58 @@ mod tests {
         assert_eq!(ev.http_status, Some(200));
         assert_eq!(ev.user_agent.as_deref(), Some("sqlmap/1.8"));
         assert!(ev.http_path.as_deref().unwrap().contains("UNION"));
+    }
+
+    #[test]
+    fn parses_rfc3164_with_local_timezone_offset() {
+        let wib = parse_utc_offset("+07:00").unwrap();
+        let mut raw = RawLog::new(
+            None,
+            "<134>Dec 22 09:00:00 core-rtr system,error,critical: login failure for user admin from 203.0.113.9 via winbox",
+        );
+        raw.received = chrono::DateTime::parse_from_rfc3339("2026-12-22T02:00:05Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+
+        let ev = parse_with_offset(&raw, wib);
+        assert_eq!(ev.timestamp.to_rfc3339(), "2026-12-22T02:00:00+00:00");
+    }
+
+    #[test]
+    fn handles_rfc3164_new_year_rollover_both_directions() {
+        let utc = parse_utc_offset("UTC").unwrap();
+
+        // Dec 31 log received on Jan 1 must roll back to previous year.
+        let mut raw_back = RawLog::new(
+            None,
+            "<38>Dec 31 23:59:30 web-01 sshd[10]: Failed password for root from 203.0.113.5 port 1234 ssh2",
+        );
+        raw_back.received = chrono::DateTime::parse_from_rfc3339("2027-01-01T00:00:10Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let ev_back = parse_with_offset(&raw_back, utc);
+        assert_eq!(ev_back.timestamp.to_rfc3339(), "2026-12-31T23:59:30+00:00");
+
+        // Jan 1 log received slightly early on Dec 31 (clock skew) must roll forward to next year.
+        let mut raw_fwd = RawLog::new(
+            None,
+            "<38>Jan  1 00:00:30 web-01 sshd[10]: Failed password for root from 203.0.113.5 port 1234 ssh2",
+        );
+        raw_fwd.received = chrono::DateTime::parse_from_rfc3339("2026-12-31T23:59:50Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let ev_fwd = parse_with_offset(&raw_fwd, utc);
+        assert_eq!(ev_fwd.timestamp.to_rfc3339(), "2027-01-01T00:00:30+00:00");
+    }
+
+    #[test]
+    fn validates_utc_offset_specs() {
+        assert_eq!(parse_utc_offset("UTC").unwrap().local_minus_utc(), 0);
+        assert_eq!(parse_utc_offset("Z").unwrap().local_minus_utc(), 0);
+        assert_eq!(parse_utc_offset("+07:00").unwrap().local_minus_utc(), 7 * 3600);
+        assert_eq!(parse_utc_offset("+0700").unwrap().local_minus_utc(), 7 * 3600);
+        assert_eq!(parse_utc_offset("-05:30").unwrap().local_minus_utc(), -(5 * 3600 + 1800));
+        assert!(parse_utc_offset("WIB").is_err());
+        assert!(parse_utc_offset("+25:00").is_err());
     }
 }

@@ -10,13 +10,23 @@ archive_path = "data/archive.jsonl"
 udp_bind = "0.0.0.0:1514"
 tcp_bind = "0.0.0.0:1514"
 queue_capacity = 10000
+# Timezone offset assumed for RFC 3164 syslog timestamps without a timezone (e.g. "+07:00" for WIB)
+default_timezone = "+00:00"
+tcp_max_line_bytes = 65536
+tcp_max_connections = 256
+tcp_idle_timeout_secs = 300
 
 [api]
 bind = "127.0.0.1:8080"
-# Optional authentication for the SOC dashboard & REST API (/health stays open)
-# basic_user = "socadmin"
+# Role-based authentication for the SOC dashboard & REST API (/health stays open):
+# - L2 / Admin (full access, including MikroTik block approvals):
+# basic_user = "socadmin"        # or set PANTAU_API_USER
 # basic_pass = "change-me"       # or set PANTAU_API_PASS
 # bearer_token = "change-me"     # or set PANTAU_API_TOKEN
+# - L1 / Analyst (read, ingest & case triage; cannot approve/reject router blocks):
+# analyst_user = "socanalyst"    # or set PANTAU_API_ANALYST_USER
+# analyst_pass = "change-me"     # or set PANTAU_API_ANALYST_PASS
+# analyst_token = "change-me"    # or set PANTAU_API_ANALYST_TOKEN
 
 [enrichment]
 assets_path = "assets.yaml"
@@ -30,6 +40,10 @@ dry_run = true
 # mikrotik_url = "https://10.0.0.1"
 # mikrotik_user = "pantau-api"
 # mikrotik_pass = "change-me"
+# Strict TLS verification is enabled by default. Provide your internal CA PEM or
+# set mikrotik_insecure_tls = true only for isolated lab routers with self-signed certs.
+mikrotik_insecure_tls = false
+# mikrotik_ca_cert = "/etc/pantau/mikrotik-ca.pem"
 address_list = "pantau-block"
 default_ttl_secs = 86400
 max_blocks_per_hour = 20

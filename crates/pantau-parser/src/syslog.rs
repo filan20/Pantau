@@ -1,6 +1,6 @@
 use std::sync::LazyLock;
 
-use chrono::{DateTime, Datelike, NaiveDateTime, Utc};
+use chrono::{DateTime, Datelike, Duration, FixedOffset, NaiveDateTime, TimeZone, Utc};
 use pantau_core::Event;
 use regex::Regex;
 
@@ -25,9 +25,20 @@ static TAG_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^([A-Za-z0-9_.,/\-]+?)(?:\[\d+\])?:\s+(.*)$").expect("valid tag regex")
 });
 
-/// Extracts the syslog header if present, updates `event` metadata and returns
-/// the remaining message body.
+/// Extracts the syslog header if present using UTC for RFC 3164 timestamps.
+#[allow(dead_code)]
 pub fn extract_header<'a>(line: &'a str, event: &mut Event) -> &'a str {
+    extract_header_with_offset(line, event, FixedOffset::east_opt(0).expect("UTC offset"))
+}
+
+/// Extracts the syslog header if present, interpreting RFC 3164 timestamps
+/// (which omit year and timezone) using `default_offset` and handling
+/// New Year rollover relative to `event.ingest_time`.
+pub fn extract_header_with_offset<'a>(
+    line: &'a str,
+    event: &mut Event,
+    default_offset: FixedOffset,
+) -> &'a str {
     let trimmed = line.trim();
 
     if let Some(caps) = RFC5424_RE.captures(trimmed) {
@@ -46,7 +57,7 @@ pub fn extract_header<'a>(line: &'a str, event: &mut Event) -> &'a str {
     }
 
     if let Some(caps) = RFC3164_RE.captures(trimmed) {
-        if let Some(ts) = parse_rfc3164_ts(&caps[1], event.ingest_time) {
+        if let Some(ts) = parse_rfc3164_ts(&caps[1], event.ingest_time, default_offset) {
             event.timestamp = ts;
         }
         event.host_name = Some(caps[2].to_string());
@@ -78,11 +89,41 @@ pub fn extract_header<'a>(line: &'a str, event: &mut Event) -> &'a str {
     trimmed
 }
 
-fn parse_rfc3164_ts(raw: &str, reference: DateTime<Utc>) -> Option<DateTime<Utc>> {
+fn parse_rfc3164_ts(
+    raw: &str,
+    reference: DateTime<Utc>,
+    default_offset: FixedOffset,
+) -> Option<DateTime<Utc>> {
     // Normalize double space for single-digit day (`Dec  5 09:00:00`).
     let normalized = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-    let with_year = format!("{} {}", reference.year(), normalized);
-    NaiveDateTime::parse_from_str(&with_year, "%Y %b %e %H:%M:%S")
-        .ok()
-        .map(|dt| DateTime::<Utc>::from_naive_utc_and_offset(dt, Utc))
+    let ref_local = reference.with_timezone(&default_offset);
+    let base_year = ref_local.year();
+
+    let parse_with_year = |year: i32| -> Option<DateTime<Utc>> {
+        let with_year = format!("{year} {normalized}");
+        let naive = NaiveDateTime::parse_from_str(&with_year, "%Y %b %e %H:%M:%S").ok()?;
+        default_offset
+            .from_local_datetime(&naive)
+            .single()
+            .map(|dt| dt.with_timezone(&Utc))
+    };
+
+    let candidate = parse_with_year(base_year)?;
+    let delta = candidate.signed_duration_since(reference);
+
+    // Handle New Year boundary:
+    // - Dec 31 log arriving on Jan 1 appears ~1 year in the future -> roll back 1 year.
+    // - Jan 1 log arriving on Dec 31 (clock skew) appears ~1 year in the past -> roll forward 1 year.
+    if delta > Duration::hours(24)
+        && let Some(prev) = parse_with_year(base_year - 1)
+    {
+        return Some(prev);
+    }
+    if delta < -Duration::days(330)
+        && let Some(next) = parse_with_year(base_year + 1)
+    {
+        return Some(next);
+    }
+
+    Some(candidate)
 }

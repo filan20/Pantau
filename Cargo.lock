@@ -1042,6 +1042,7 @@ dependencies = [
  "pantau-detect",
  "pantau-respond",
  "pantau-store",
+ "reqwest",
  "serde",
  "serde_json",
  "thiserror",

@@ -8,8 +8,15 @@ archive_path = "/app/data/archive.jsonl"
 udp_bind = "0.0.0.0:1514"
 tcp_bind = "0.0.0.0:1514"
 queue_capacity = 10000
+default_timezone = "+00:00"
+tcp_max_line_bytes = 65536
+tcp_max_connections = 256
+tcp_idle_timeout_secs = 300
 
 [api]
+# Inside the container the API listens on 0.0.0.0:8080 while docker-compose.yml
+# publishes it to 127.0.0.1:8080 on the host by default. Set PANTAU_API_USER /
+# PANTAU_API_PASS or PANTAU_API_TOKEN before exposing on a LAN.
 bind = "0.0.0.0:8080"
 
 [enrichment]
@@ -19,6 +26,7 @@ threat_intel_path = "threat_intel.txt"
 [responder]
 mode = "approval"
 dry_run = true
+mikrotik_insecure_tls = false
 address_list = "pantau-block"
 default_ttl_secs = 86400
 max_blocks_per_hour = 20

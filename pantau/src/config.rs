@@ -1,10 +1,12 @@
 use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use pantau_alert::TelegramConfig;
 use pantau_api::ApiAuth;
+use pantau_collector::TcpLimits;
 use pantau_core::Severity;
 use pantau_respond::{ResponderConfig, ResponseMode};
 use serde::Deserialize;
@@ -34,6 +36,14 @@ pub struct CollectorConfig {
     pub udp_bind: Option<SocketAddr>,
     pub tcp_bind: Option<SocketAddr>,
     pub queue_capacity: usize,
+    /// UTC offset assumed for RFC 3164 syslog timestamps that omit a timezone (e.g. "+07:00", "UTC").
+    pub default_timezone: String,
+    /// Maximum byte length of a single TCP syslog line before it is discarded.
+    pub tcp_max_line_bytes: usize,
+    /// Maximum concurrent TCP syslog client connections.
+    pub tcp_max_connections: usize,
+    /// Idle timeout in seconds for inactive TCP syslog client connections.
+    pub tcp_idle_timeout_secs: u64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -43,6 +53,9 @@ pub struct ApiConfig {
     pub basic_user: Option<String>,
     pub basic_pass: Option<String>,
     pub bearer_token: Option<String>,
+    pub analyst_user: Option<String>,
+    pub analyst_pass: Option<String>,
+    pub analyst_token: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -60,6 +73,8 @@ pub struct ResponderSection {
     pub mikrotik_url: Option<String>,
     pub mikrotik_user: Option<String>,
     pub mikrotik_pass: Option<String>,
+    pub mikrotik_insecure_tls: bool,
+    pub mikrotik_ca_cert: Option<PathBuf>,
     pub address_list: String,
     pub default_ttl_secs: u64,
     pub max_blocks_per_hour: usize,
@@ -100,10 +115,15 @@ impl Default for StorageConfig {
 
 impl Default for CollectorConfig {
     fn default() -> Self {
+        let limits = TcpLimits::default();
         Self {
             udp_bind: Some("0.0.0.0:1514".parse().expect("valid default udp addr")),
             tcp_bind: Some("0.0.0.0:1514".parse().expect("valid default tcp addr")),
             queue_capacity: 10_000,
+            default_timezone: "+00:00".to_string(),
+            tcp_max_line_bytes: limits.max_line_bytes,
+            tcp_max_connections: limits.max_connections,
+            tcp_idle_timeout_secs: limits.idle_timeout.as_secs(),
         }
     }
 }
@@ -115,6 +135,9 @@ impl Default for ApiConfig {
             basic_user: None,
             basic_pass: None,
             bearer_token: None,
+            analyst_user: None,
+            analyst_pass: None,
+            analyst_token: None,
         }
     }
 }
@@ -137,6 +160,8 @@ impl Default for ResponderSection {
             mikrotik_url: d.mikrotik_url,
             mikrotik_user: d.mikrotik_user,
             mikrotik_pass: d.mikrotik_pass,
+            mikrotik_insecure_tls: d.mikrotik_insecure_tls,
+            mikrotik_ca_cert: d.mikrotik_ca_cert,
             address_list: d.address_list,
             default_ttl_secs: d.default_ttl_secs,
             max_blocks_per_hour: d.max_blocks_per_hour,
@@ -187,18 +212,51 @@ impl Config {
         {
             cfg.telegram.chat_id = Some(chat_id);
         }
-        if let Ok(token) = std::env::var("PANTAU_API_TOKEN")
-            && !token.is_empty()
+        if let Ok(user) = std::env::var("PANTAU_API_USER")
+            && !user.is_empty()
         {
-            cfg.api.bearer_token = Some(token);
+            cfg.api.basic_user = Some(user);
         }
         if let Ok(pass) = std::env::var("PANTAU_API_PASS")
             && !pass.is_empty()
         {
             cfg.api.basic_pass = Some(pass);
         }
+        if let Ok(token) = std::env::var("PANTAU_API_TOKEN")
+            && !token.is_empty()
+        {
+            cfg.api.bearer_token = Some(token);
+        }
+        if let Ok(user) = std::env::var("PANTAU_API_ANALYST_USER")
+            && !user.is_empty()
+        {
+            cfg.api.analyst_user = Some(user);
+        }
+        if let Ok(pass) = std::env::var("PANTAU_API_ANALYST_PASS")
+            && !pass.is_empty()
+        {
+            cfg.api.analyst_pass = Some(pass);
+        }
+        if let Ok(token) = std::env::var("PANTAU_API_ANALYST_TOKEN")
+            && !token.is_empty()
+        {
+            cfg.api.analyst_token = Some(token);
+        }
+        if let Ok(tz) = std::env::var("PANTAU_DEFAULT_TIMEZONE")
+            && !tz.is_empty()
+        {
+            cfg.collector.default_timezone = tz;
+        }
 
         Ok(cfg)
+    }
+
+    pub fn tcp_limits(&self) -> TcpLimits {
+        TcpLimits {
+            max_line_bytes: self.collector.tcp_max_line_bytes,
+            max_connections: self.collector.tcp_max_connections,
+            idle_timeout: Duration::from_secs(self.collector.tcp_idle_timeout_secs),
+        }
     }
 
     pub fn api_auth(&self) -> ApiAuth {
@@ -206,6 +264,9 @@ impl Config {
             basic_user: self.api.basic_user.clone(),
             basic_pass: self.api.basic_pass.clone(),
             bearer_token: self.api.bearer_token.clone(),
+            analyst_user: self.api.analyst_user.clone(),
+            analyst_pass: self.api.analyst_pass.clone(),
+            analyst_token: self.api.analyst_token.clone(),
         }
     }
 
@@ -232,6 +293,8 @@ impl Config {
             mikrotik_url: self.responder.mikrotik_url.clone(),
             mikrotik_user: self.responder.mikrotik_user.clone(),
             mikrotik_pass: self.responder.mikrotik_pass.clone(),
+            mikrotik_insecure_tls: self.responder.mikrotik_insecure_tls,
+            mikrotik_ca_cert: self.responder.mikrotik_ca_cert.clone(),
             address_list: self.responder.address_list.clone(),
             default_ttl_secs: self.responder.default_ttl_secs,
             max_blocks_per_hour: self.responder.max_blocks_per_hour,

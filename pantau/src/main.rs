@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use chrono::Utc;
+use chrono::{FixedOffset, Utc};
 use clap::{Parser, Subcommand};
 use config::Config;
 use pantau_alert::Notifier;
@@ -381,6 +381,8 @@ async fn main() -> Result<()> {
 }
 
 async fn cmd_run(cfg: Config) -> Result<()> {
+    let default_offset = pantau_parser::parse_utc_offset(&cfg.collector.default_timezone)
+        .map_err(|err| anyhow::anyhow!(err))?;
     let specs = load_rules_dir(&cfg.rules_dir)?;
     let mut engine = Engine::new(specs)?;
     let enricher = Enricher::load(
@@ -402,6 +404,7 @@ async fn cmd_run(cfg: Config) -> Result<()> {
         assets = enricher.asset_count(),
         threats = enricher.threat_count(),
         response_mode = ?responder.mode(),
+        default_timezone = %cfg.collector.default_timezone,
         db = %cfg.storage.sqlite_path.display(),
         telegram = cfg.telegram_config().is_some(),
         "pantau starting"
@@ -420,8 +423,11 @@ async fn cmd_run(cfg: Config) -> Result<()> {
 
     if let Some(tcp_addr) = cfg.collector.tcp_bind {
         let tx_tcp = tx.clone();
+        let tcp_limits = cfg.tcp_limits();
         tokio::spawn(async move {
-            if let Err(err) = pantau_collector::run_tcp(tcp_addr, tx_tcp).await {
+            if let Err(err) =
+                pantau_collector::run_tcp_with_limits(tcp_addr, tx_tcp, tcp_limits).await
+            {
                 error!(%err, "TCP collector stopped");
             }
         });
@@ -429,6 +435,12 @@ async fn cmd_run(cfg: Config) -> Result<()> {
 
     if let Some(api_addr) = cfg.api.bind {
         let auth = cfg.api_auth();
+        if !api_addr.ip().is_loopback() && !auth.is_enabled() {
+            warn!(
+                %api_addr,
+                "REST API & SOC dashboard bound to non-loopback address without authentication! Set basic_user/basic_pass (or PANTAU_API_USER/PANTAU_API_PASS) or bearer_token (PANTAU_API_TOKEN) before exposing on a LAN."
+            );
+        }
         info!(auth_enabled = auth.is_enabled(), "configuring REST API");
         let api_state = ApiState {
             store: store.clone(),
@@ -472,6 +484,7 @@ async fn cmd_run(cfg: Config) -> Result<()> {
                 };
                 process_log(
                     &raw,
+                    default_offset,
                     &enricher,
                     &store,
                     archive.as_mut(),
@@ -489,6 +502,8 @@ async fn cmd_run(cfg: Config) -> Result<()> {
 }
 
 async fn cmd_replay(cfg: Config, file: PathBuf, no_notify: bool) -> Result<()> {
+    let default_offset = pantau_parser::parse_utc_offset(&cfg.collector.default_timezone)
+        .map_err(|err| anyhow::anyhow!(err))?;
     let specs = load_rules_dir(&cfg.rules_dir)?;
     let mut engine = Engine::new(specs)?;
     let enricher = Enricher::load(
@@ -525,6 +540,7 @@ async fn cmd_replay(cfg: Config, file: PathBuf, no_notify: bool) -> Result<()> {
         let raw = RawLog::new(None, trimmed);
         total_alerts += process_log(
             &raw,
+            default_offset,
             &enricher,
             &store,
             archive.as_mut(),
@@ -548,6 +564,7 @@ async fn cmd_replay(cfg: Config, file: PathBuf, no_notify: bool) -> Result<()> {
 #[allow(clippy::too_many_arguments)]
 async fn process_log(
     raw: &RawLog,
+    default_offset: FixedOffset,
     enricher: &Enricher,
     store: &Store,
     archive: Option<&mut HashChainArchive>,
@@ -562,7 +579,7 @@ async fn process_log(
         warn!(%err, "failed to append raw log to hash-chain archive");
     }
 
-    let mut event = pantau_parser::parse(raw);
+    let mut event = pantau_parser::parse_with_offset(raw, default_offset);
     enricher.enrich(&mut event);
 
     if let Err(err) = store.insert_event(&event).await {
@@ -676,6 +693,8 @@ async fn dispatch_alerts(
 }
 
 fn cmd_bench(cfg: Config, total_events: usize) -> Result<()> {
+    let default_offset = pantau_parser::parse_utc_offset(&cfg.collector.default_timezone)
+        .map_err(|err| anyhow::anyhow!(err))?;
     let specs = load_rules_dir(&cfg.rules_dir)?;
     let mut engine = Engine::new(specs)?;
     let enricher = Enricher::load(
@@ -697,7 +716,7 @@ fn cmd_bench(cfg: Config, total_events: usize) -> Result<()> {
     let mut total_alerts = 0usize;
 
     for i in 0..total_events {
-        let mut ev = pantau_parser::parse(&raws[i % raws.len()]);
+        let mut ev = pantau_parser::parse_with_offset(&raws[i % raws.len()], default_offset);
         enricher.enrich(&mut ev);
         total_alerts += engine.evaluate(&ev).len();
     }

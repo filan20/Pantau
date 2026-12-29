@@ -3,7 +3,7 @@
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{Extension, Path, Query, Request, State};
 use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Json, Response};
@@ -34,49 +34,128 @@ pub enum ApiError {
     Serve(#[from] std::io::Error),
 }
 
+/// Role assigned to an authenticated API caller.
+///
+/// - `Analyst` (L1): read access, log ingestion, case triage/updates.
+/// - `Admin` (L2/Engineer): full access including MikroTik active response approve/reject.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    Analyst,
+    Admin,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthPrincipal {
+    pub actor: String,
+    pub role: Role,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ApiAuth {
     pub basic_user: Option<String>,
     pub basic_pass: Option<String>,
     pub bearer_token: Option<String>,
+    pub analyst_user: Option<String>,
+    pub analyst_pass: Option<String>,
+    pub analyst_token: Option<String>,
 }
 
 impl ApiAuth {
     pub fn is_enabled(&self) -> bool {
-        self.bearer_token.as_deref().is_some_and(|t| !t.is_empty())
-            || (self.basic_user.as_deref().is_some_and(|u| !u.is_empty())
-                && self.basic_pass.as_deref().is_some_and(|p| !p.is_empty()))
+        let has_admin_basic = self.basic_user.as_deref().is_some_and(|u| !u.is_empty())
+            && self.basic_pass.as_deref().is_some_and(|p| !p.is_empty());
+        let has_admin_token = self.bearer_token.as_deref().is_some_and(|t| !t.is_empty());
+        let has_analyst_basic = self.analyst_user.as_deref().is_some_and(|u| !u.is_empty())
+            && self.analyst_pass.as_deref().is_some_and(|p| !p.is_empty());
+        let has_analyst_token = self.analyst_token.as_deref().is_some_and(|t| !t.is_empty());
+
+        has_admin_basic || has_admin_token || has_analyst_basic || has_analyst_token
     }
 
-    pub fn verify_header(&self, auth_header: Option<&str>) -> bool {
+    pub fn authenticate(&self, auth_header: Option<&str>) -> Option<AuthPrincipal> {
         if !self.is_enabled() {
-            return true;
+            return Some(AuthPrincipal {
+                actor: "local-unauthenticated".to_string(),
+                role: Role::Admin,
+            });
         }
-        let Some(raw) = auth_header else {
-            return false;
-        };
+        let raw = auth_header?;
 
-        if let Some(token) = raw.strip_prefix("Bearer ").map(str::trim)
-            && let Some(expected) = self.bearer_token.as_deref()
-            && !expected.is_empty()
-            && constant_time_eq(token.as_bytes(), expected.as_bytes())
-        {
-            return true;
+        if let Some(token) = raw.strip_prefix("Bearer ").map(str::trim) {
+            if let Some(expected) = self.bearer_token.as_deref()
+                && !expected.is_empty()
+                && constant_time_eq(token.as_bytes(), expected.as_bytes())
+            {
+                return Some(AuthPrincipal {
+                    actor: "bearer-admin".to_string(),
+                    role: Role::Admin,
+                });
+            }
+            if let Some(expected) = self.analyst_token.as_deref()
+                && !expected.is_empty()
+                && constant_time_eq(token.as_bytes(), expected.as_bytes())
+            {
+                return Some(AuthPrincipal {
+                    actor: "bearer-analyst".to_string(),
+                    role: Role::Analyst,
+                });
+            }
         }
 
         if let Some(encoded) = raw.strip_prefix("Basic ").map(str::trim)
-            && let (Some(exp_user), Some(exp_pass)) =
-                (self.basic_user.as_deref(), self.basic_pass.as_deref())
             && let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(encoded)
             && let Ok(pair) = String::from_utf8(decoded)
             && let Some((u, p)) = pair.split_once(':')
-            && constant_time_eq(u.as_bytes(), exp_user.as_bytes())
-            && constant_time_eq(p.as_bytes(), exp_pass.as_bytes())
         {
-            return true;
+            if let (Some(exp_user), Some(exp_pass)) =
+                (self.basic_user.as_deref(), self.basic_pass.as_deref())
+                && !exp_user.is_empty()
+                && !exp_pass.is_empty()
+                && constant_time_eq(u.as_bytes(), exp_user.as_bytes())
+                && constant_time_eq(p.as_bytes(), exp_pass.as_bytes())
+            {
+                return Some(AuthPrincipal {
+                    actor: exp_user.to_string(),
+                    role: Role::Admin,
+                });
+            }
+            if let (Some(exp_user), Some(exp_pass)) =
+                (self.analyst_user.as_deref(), self.analyst_pass.as_deref())
+                && !exp_user.is_empty()
+                && !exp_pass.is_empty()
+                && constant_time_eq(u.as_bytes(), exp_user.as_bytes())
+                && constant_time_eq(p.as_bytes(), exp_pass.as_bytes())
+            {
+                return Some(AuthPrincipal {
+                    actor: exp_user.to_string(),
+                    role: Role::Analyst,
+                });
+            }
         }
 
-        false
+        None
+    }
+
+    pub fn verify_header(&self, auth_header: Option<&str>) -> bool {
+        self.authenticate(auth_header).is_some()
+    }
+}
+
+fn resolve_actor(
+    auth_enabled: bool,
+    principal: &AuthPrincipal,
+    requested: Option<&str>,
+    fallback: &str,
+) -> String {
+    if auth_enabled {
+        principal.actor.clone()
+    } else {
+        requested
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(fallback)
+            .to_string()
     }
 }
 
@@ -150,6 +229,7 @@ pub fn build_router(state: ApiState) -> Router {
     let protected = Router::new()
         .route("/", get(dashboard))
         .route("/metrics", get(metrics))
+        .route("/api/v1/me", get(get_me))
         .route("/api/v1/stats", get(get_stats))
         .route("/api/v1/events", get(get_events))
         .route("/api/v1/alerts", get(get_alerts))
@@ -173,13 +253,14 @@ pub fn build_router(state: ApiState) -> Router {
         .with_state(state)
 }
 
-async fn require_auth(State(state): State<ApiState>, req: Request, next: Next) -> Response {
+async fn require_auth(State(state): State<ApiState>, mut req: Request, next: Next) -> Response {
     let header_val = req
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok());
 
-    if state.auth.verify_header(header_val) {
+    if let Some(principal) = state.auth.authenticate(header_val) {
+        req.extensions_mut().insert(principal);
         next.run(req).await
     } else {
         (
@@ -189,6 +270,17 @@ async fn require_auth(State(state): State<ApiState>, req: Request, next: Next) -
         )
             .into_response()
     }
+}
+
+async fn get_me(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<AuthPrincipal>,
+) -> impl IntoResponse {
+    Json(serde_json::json!({
+        "actor": principal.actor,
+        "role": principal.role,
+        "auth_enabled": state.auth.is_enabled(),
+    }))
 }
 
 pub async fn serve(addr: SocketAddr, state: ApiState) -> Result<(), ApiError> {
@@ -369,10 +461,16 @@ async fn get_cases(
 
 async fn post_case(
     State(state): State<ApiState>,
+    Extension(principal): Extension<AuthPrincipal>,
     Json(body): Json<CreateCase>,
 ) -> impl IntoResponse {
-    let actor = body.assignee.as_deref().unwrap_or("soc-api");
-    match state.store.create_case(&body, actor).await {
+    let actor = resolve_actor(
+        state.auth.is_enabled(),
+        &principal,
+        body.assignee.as_deref(),
+        "soc-api",
+    );
+    match state.store.create_case(&body, &actor).await {
         Ok(case) => (StatusCode::CREATED, Json(serde_json::json!({ "case": case }))).into_response(),
         Err(err) => server_error(err),
     }
@@ -380,6 +478,7 @@ async fn post_case(
 
 async fn patch_case(
     State(state): State<ApiState>,
+    Extension(principal): Extension<AuthPrincipal>,
     Path(id): Path<i64>,
     Json(body): Json<UpdateCase>,
 ) -> impl IntoResponse {
@@ -394,8 +493,13 @@ async fn patch_case(
         }
     }
 
-    let actor = body.assignee.as_deref().unwrap_or("soc-api");
-    match state.store.update_case(id, &body, actor).await {
+    let actor = resolve_actor(
+        state.auth.is_enabled(),
+        &principal,
+        body.assignee.as_deref(),
+        "soc-api",
+    );
+    match state.store.update_case(id, &body, &actor).await {
         Ok(Some(case)) => (StatusCode::OK, Json(serde_json::json!({ "case": case }))).into_response(),
         Ok(None) => (
             StatusCode::NOT_FOUND,
@@ -424,11 +528,25 @@ async fn get_actions(
 
 async fn approve_action(
     State(state): State<ApiState>,
+    Extension(principal): Extension<AuthPrincipal>,
     Path(id): Path<i64>,
     body: Option<Json<DecisionRequest>>,
 ) -> impl IntoResponse {
+    if principal.role != Role::Admin {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "admin role required to approve active response actions" })),
+        )
+            .into_response();
+    }
+
     let decision = body.map(|Json(d)| d).unwrap_or_default();
-    let actor = decision.actor.as_deref().unwrap_or("engineer-l2");
+    let actor = resolve_actor(
+        state.auth.is_enabled(),
+        &principal,
+        decision.actor.as_deref(),
+        "engineer-l2",
+    );
 
     let action = match state.store.get_action(id).await {
         Ok(Some(a)) => a,
@@ -471,7 +589,7 @@ async fn approve_action(
 
     if let Err(err) = state
         .store
-        .update_action_status(id, new_status, &detail, actor)
+        .update_action_status(id, new_status, &detail, &actor)
         .await
     {
         return server_error(err);
@@ -491,11 +609,25 @@ async fn approve_action(
 
 async fn reject_action(
     State(state): State<ApiState>,
+    Extension(principal): Extension<AuthPrincipal>,
     Path(id): Path<i64>,
     body: Option<Json<DecisionRequest>>,
 ) -> impl IntoResponse {
+    if principal.role != Role::Admin {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "admin role required to reject active response actions" })),
+        )
+            .into_response();
+    }
+
     let decision = body.map(|Json(d)| d).unwrap_or_default();
-    let actor = decision.actor.as_deref().unwrap_or("engineer-l2");
+    let actor = resolve_actor(
+        state.auth.is_enabled(),
+        &principal,
+        decision.actor.as_deref(),
+        "engineer-l2",
+    );
     let reason = decision
         .reason
         .as_deref()
@@ -523,7 +655,7 @@ async fn reject_action(
 
     if let Err(err) = state
         .store
-        .update_action_status(id, "rejected", reason, actor)
+        .update_action_status(id, "rejected", reason, &actor)
         .await
     {
         return server_error(err);
@@ -569,23 +701,136 @@ fn server_error(err: impl std::fmt::Display) -> axum::response::Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pantau_respond::ResponderConfig;
+    use pantau_store::CreateAction;
 
     #[test]
-    fn verifies_bearer_and_basic_auth() {
+    fn verifies_bearer_and_basic_auth_with_roles() {
         let auth = ApiAuth {
             basic_user: Some("socadmin".to_string()),
             basic_pass: Some("s3cr3t".to_string()),
             bearer_token: Some("tok-123".to_string()),
+            analyst_user: Some("analyst1".to_string()),
+            analyst_pass: Some("l1pass".to_string()),
+            analyst_token: Some("tok-l1".to_string()),
         };
         assert!(auth.is_enabled());
-        assert!(!auth.verify_header(None));
-        assert!(!auth.verify_header(Some("Bearer wrong")));
-        assert!(auth.verify_header(Some("Bearer tok-123")));
+        assert!(auth.authenticate(None).is_none());
+        assert!(auth.authenticate(Some("Bearer wrong")).is_none());
 
-        let encoded = base64::engine::general_purpose::STANDARD.encode("socadmin:s3cr3t");
-        assert!(auth.verify_header(Some(&format!("Basic {encoded}"))));
+        let admin_tok = auth.authenticate(Some("Bearer tok-123")).unwrap();
+        assert_eq!(admin_tok.role, Role::Admin);
+        assert_eq!(admin_tok.actor, "bearer-admin");
+
+        let l1_tok = auth.authenticate(Some("Bearer tok-l1")).unwrap();
+        assert_eq!(l1_tok.role, Role::Analyst);
+        assert_eq!(l1_tok.actor, "bearer-analyst");
+
+        let encoded_admin = base64::engine::general_purpose::STANDARD.encode("socadmin:s3cr3t");
+        let admin = auth
+            .authenticate(Some(&format!("Basic {encoded_admin}")))
+            .unwrap();
+        assert_eq!(admin.role, Role::Admin);
+        assert_eq!(admin.actor, "socadmin");
+
+        let encoded_l1 = base64::engine::general_purpose::STANDARD.encode("analyst1:l1pass");
+        let l1 = auth
+            .authenticate(Some(&format!("Basic {encoded_l1}")))
+            .unwrap();
+        assert_eq!(l1.role, Role::Analyst);
+        assert_eq!(l1.actor, "analyst1");
 
         let bad = base64::engine::general_purpose::STANDARD.encode("socadmin:nope");
         assert!(!auth.verify_header(Some(&format!("Basic {bad}"))));
+    }
+
+    #[tokio::test]
+    async fn enforces_rbac_and_prevents_actor_spoofing() {
+        let store = Store::open_in_memory().await.unwrap();
+        let action_id = store
+            .create_action(&CreateAction {
+                alert_id: None,
+                case_id: None,
+                target_ip: "203.0.113.50".to_string(),
+                action: "block_ip".to_string(),
+                target_device: "mikrotik-dry-run".to_string(),
+                ttl_secs: 3600,
+                status: "pending_approval".to_string(),
+                reason: "test block".to_string(),
+            })
+            .await
+            .unwrap();
+
+        let (tx, _rx) = mpsc::channel(8);
+        let state = ApiState {
+            store: store.clone(),
+            rules: Arc::new(Vec::new()),
+            responder: Arc::new(Responder::new(ResponderConfig::default()).unwrap()),
+            ingest_tx: tx,
+            auth: ApiAuth {
+                basic_user: Some("l2-admin".to_string()),
+                basic_pass: Some("adminpass".to_string()),
+                bearer_token: None,
+                analyst_user: Some("l1-analyst".to_string()),
+                analyst_pass: Some("l1pass".to_string()),
+                analyst_token: None,
+            },
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, build_router(state)).await;
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+
+        // Unauthenticated request rejected with 401.
+        let unauth = client
+            .post(format!("{base}/api/v1/actions/{action_id}/approve"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        // L1 analyst can inspect /api/v1/me but is forbidden from approving router blocks.
+        let me_l1: serde_json::Value = client
+            .get(format!("{base}/api/v1/me"))
+            .basic_auth("l1-analyst", Some("l1pass"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(me_l1["actor"], "l1-analyst");
+        assert_eq!(me_l1["role"], "analyst");
+
+        let l1_approve = client
+            .post(format!("{base}/api/v1/actions/{action_id}/approve"))
+            .basic_auth("l1-analyst", Some("l1pass"))
+            .json(&serde_json::json!({ "actor": "spoofed-boss" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(l1_approve.status(), reqwest::StatusCode::FORBIDDEN);
+
+        // L2 admin succeeds, and spoofed body actor is ignored in favor of authenticated principal.
+        let admin_approve = client
+            .post(format!("{base}/api/v1/actions/{action_id}/approve"))
+            .basic_auth("l2-admin", Some("adminpass"))
+            .json(&serde_json::json!({ "actor": "spoofed-boss" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(admin_approve.status(), reqwest::StatusCode::OK);
+        let body: serde_json::Value = admin_approve.json().await.unwrap();
+        assert_eq!(body["decided_by"], "l2-admin");
+
+        let audit = store.list_audit(5).await.unwrap();
+        assert_eq!(audit[0].actor, "l2-admin");
+
+        server.abort();
     }
 }

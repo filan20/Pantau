@@ -1,323 +1,829 @@
 <!DOCTYPE html>
-<html lang="en" class="dark">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Pantau | SOC Operations Console</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script src="https://unpkg.com/lucide@latest"></script>
-  <script>
-    tailwind.config = {
-      darkMode: 'class',
-      theme: {
-        extend: {
-          fontFamily: {
-            sans: ['Montserrat', 'system-ui', 'sans-serif'],
-            mono: ['Montserrat', 'system-ui', 'sans-serif'],
-          }
-        }
-      }
-    };
-  </script>
   <style>
-    body { background-color: #060d1a; font-family: 'Montserrat', system-ui, sans-serif; }
-    .glass { background: rgba(10, 22, 44, 0.82); backdrop-filter: blur(12px); }
-    ::-webkit-scrollbar { width: 8px; height: 8px; }
-    ::-webkit-scrollbar-track { background: #091326; }
-    ::-webkit-scrollbar-thumb { background: #1e3a5f; border-radius: 4px; }
+    :root {
+      --bg: #060d1a;
+      --surface: #0c182d;
+      --surface-alt: #10203b;
+      --surface-input: #081224;
+      --border: #1b345c;
+      --border-strong: #274b82;
+      --text: #f1f5f9;
+      --text-secondary: #cbd5e1;
+      --text-muted: #94a3b8;
+      --accent: #2563eb;
+      --accent-hover: #3b82f6;
+      --sky: #38bdf8;
+      --danger: #f87171;
+      --danger-bg: rgba(244, 63, 94, 0.16);
+      --danger-border: rgba(244, 63, 94, 0.42);
+      --warn: #fb923c;
+      --warn-bg: rgba(249, 115, 22, 0.16);
+      --warn-border: rgba(249, 115, 22, 0.42);
+      --amber: #fbbf24;
+      --amber-bg: rgba(245, 158, 11, 0.16);
+      --amber-border: rgba(245, 158, 11, 0.42);
+      --ok: #34d399;
+      --ok-bg: rgba(16, 185, 129, 0.16);
+      --ok-border: rgba(16, 185, 129, 0.42);
+      --radius-sm: 6px;
+      --radius-md: 10px;
+      --radius-lg: 12px;
+      --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background-color: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 1.5;
+      min-height: 100vh;
+      overflow-x: hidden;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a[href], button, select { cursor: pointer; }
+    button:disabled, select:disabled { cursor: not-allowed; opacity: 0.55; }
+
+    :focus-visible {
+      outline: 2px solid var(--sky);
+      outline-offset: 2px;
+    }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    /* Header */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      background: rgba(8, 18, 36, 0.94);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .topbar-inner {
+      max-width: 1440px;
+      margin: 0 auto;
+      padding: 12px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .brand-mark {
+      width: 40px;
+      height: 40px;
+      border-radius: var(--radius-md);
+      background: rgba(37, 99, 235, 0.18);
+      border: 1px solid var(--border-strong);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .brand h1 {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      color: var(--text);
+    }
+
+    .brand p {
+      margin: 0;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .topbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .identity-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 10px;
+      border-radius: var(--radius-sm);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+
+    .identity-role {
+      font-weight: 700;
+      text-transform: uppercase;
+      font-size: 10px;
+      padding: 2px 6px;
+      border-radius: 4px;
+      background: rgba(37, 99, 235, 0.22);
+      color: #93c5fd;
+      border: 1px solid rgba(59, 130, 246, 0.45);
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      min-height: 36px;
+      padding: 7px 14px;
+      border-radius: var(--radius-sm);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      text-decoration: none;
+      border: 1px solid transparent;
+      transition: background-color 0.15s ease, border-color 0.15s ease;
+    }
+
+    .btn-secondary {
+      background: var(--surface);
+      color: var(--text-secondary);
+      border-color: var(--border);
+    }
+    .btn-secondary:hover { background: var(--surface-alt); border-color: var(--border-strong); color: var(--text); }
+
+    .btn-primary {
+      background: var(--accent);
+      color: #ffffff;
+    }
+    .btn-primary:hover { background: var(--accent-hover); }
+
+    .btn-sm {
+      min-height: 30px;
+      padding: 4px 10px;
+      font-size: 11px;
+    }
+
+    .btn-approve {
+      background: rgba(37, 99, 235, 0.22);
+      color: #bae6fd;
+      border-color: rgba(56, 189, 248, 0.45);
+    }
+    .btn-approve:hover { background: rgba(37, 99, 235, 0.38); }
+
+    .btn-reject {
+      background: var(--danger-bg);
+      color: #fecdd3;
+      border-color: var(--danger-border);
+    }
+    .btn-reject:hover { background: rgba(244, 63, 94, 0.28); }
+
+    /* Layout */
+    .container {
+      max-width: 1440px;
+      margin: 0 auto;
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    .error-banner {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 16px;
+      border-radius: var(--radius-md);
+      background: var(--danger-bg);
+      border: 1px solid var(--danger-border);
+      color: #fecdd3;
+      font-size: 13px;
+    }
+    .error-banner.visible { display: flex; }
+
+    /* KPI Grid */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      gap: 14px;
+    }
+
+    .kpi-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 16px;
+    }
+    .kpi-card.alert-overdue { border-color: var(--danger-border); }
+
+    .kpi-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .kpi-label {
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--text-muted);
+    }
+
+    .kpi-value {
+      margin-top: 8px;
+      font-size: 26px;
+      font-weight: 700;
+      color: var(--text);
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Tabs */
+    .tabs {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 12px;
+    }
+
+    .tab-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      min-height: 38px;
+      padding: 8px 14px;
+      border-radius: var(--radius-sm);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      background: var(--surface);
+      color: var(--text-secondary);
+      border: 1px solid var(--border);
+      transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+    }
+
+    .tab-btn:hover {
+      background: var(--surface-alt);
+      border-color: var(--border-strong);
+      color: var(--text);
+    }
+
+    .tab-btn.active {
+      background: rgba(37, 99, 235, 0.22);
+      color: #bae6fd;
+      border-color: var(--sky);
+    }
+
+    .tab-count {
+      padding: 2px 6px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 700;
+      background: rgba(15, 23, 42, 0.85);
+      color: var(--sky);
+      font-variant-numeric: tabular-nums;
+    }
+    .tab-count.pending { color: var(--amber); }
+
+    /* Panels & Tables */
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      overflow: hidden;
+    }
+    .panel.hidden { display: none; }
+
+    .panel-pad {
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .search-bar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .search-input {
+      flex: 1 1 240px;
+      min-height: 38px;
+      padding: 8px 12px;
+      border-radius: var(--radius-sm);
+      background: var(--surface-input);
+      border: 1px solid var(--border);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 13px;
+    }
+    .search-input::placeholder { color: var(--text-muted); }
+
+    .select-input {
+      min-height: 38px;
+      padding: 7px 10px;
+      border-radius: var(--radius-sm);
+      background: var(--surface-input);
+      border: 1px solid var(--border);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 12px;
+    }
+
+    .select-compact {
+      min-height: 32px;
+      padding: 4px 8px;
+    }
+
+    .table-wrap {
+      width: 100%;
+      overflow-x: auto;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      text-align: left;
+      font-size: 12px;
+    }
+
+    thead th {
+      background: var(--surface-alt);
+      color: var(--text-secondary);
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      padding: 11px 14px;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+
+    tbody td {
+      padding: 11px 14px;
+      border-bottom: 1px solid rgba(27, 52, 92, 0.55);
+      color: var(--text-secondary);
+      vertical-align: middle;
+    }
+
+    tbody tr:last-child td { border-bottom: none; }
+    tbody tr:hover { background: rgba(27, 52, 92, 0.28); }
+
+    .text-right { text-align: right; }
+    .nowrap { white-space: nowrap; }
+    .mono { font-family: var(--font-mono); font-size: 11px; }
+    .cell-strong { font-weight: 600; color: var(--text); }
+    .cell-sky { color: #7dd3fc; font-weight: 600; }
+    .cell-muted { color: var(--text-muted); }
+    .truncate {
+      max-width: 420px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .state-box {
+      padding: 36px 20px;
+      text-align: center;
+      color: var(--text-muted);
+      font-size: 13px;
+    }
+
+    /* Badges */
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 5px;
+      font-size: 11px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      white-space: nowrap;
+    }
+
+    .sev-critical, .st-failed, .st-new {
+      background: var(--danger-bg);
+      color: #fecdd3;
+      border-color: var(--danger-border);
+    }
+    .sev-high {
+      background: var(--warn-bg);
+      color: #fed7aa;
+      border-color: var(--warn-border);
+    }
+    .sev-medium, .st-pending_approval, .st-triaged {
+      background: var(--amber-bg);
+      color: #fde68a;
+      border-color: var(--amber-border);
+    }
+    .sev-low, .st-in_progress, .st-blocked_by_guardrail {
+      background: rgba(37, 99, 235, 0.2);
+      color: #bae6fd;
+      border-color: rgba(56, 189, 248, 0.4);
+    }
+    .st-executed, .st-contained, .st-resolved {
+      background: var(--ok-bg);
+      color: #a7f3d0;
+      border-color: var(--ok-border);
+    }
+    .st-rejected, .st-closed, .st-false_positive {
+      background: rgba(51, 65, 85, 0.45);
+      color: #cbd5e1;
+      border-color: rgba(100, 116, 139, 0.45);
+    }
+
+    .chip {
+      display: inline-block;
+      padding: 2px 6px;
+      margin-right: 4px;
+      margin-bottom: 2px;
+      border-radius: 4px;
+      background: rgba(16, 32, 59, 0.9);
+      border: 1px solid var(--border);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: #7dd3fc;
+    }
+
+    /* Risk bar */
+    .risk-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 92px;
+    }
+    .risk-track {
+      width: 56px;
+      height: 6px;
+      border-radius: 999px;
+      background: #172540;
+      overflow: hidden;
+    }
+    .risk-fill { height: 100%; }
+    .risk-crit { background: #f43f5e; }
+    .risk-high { background: #f97316; }
+    .risk-med  { background: #f59e0b; }
+    .risk-low  { background: #38bdf8; }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      right: 20px;
+      bottom: 20px;
+      z-index: 50;
+      display: none;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 16px;
+      border-radius: var(--radius-md);
+      background: var(--surface-alt);
+      border: 1px solid var(--sky);
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 600;
+      box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
+    }
+    .toast.visible { display: flex; }
+
+    .icon {
+      width: 15px;
+      height: 15px;
+      flex-shrink: 0;
+    }
+
+    @media (max-width: 1100px) {
+      .kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    }
+
+    @media (max-width: 640px) {
+      .topbar-inner, .container { padding-left: 14px; padding-right: 14px; }
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .btn, .tab-btn { min-height: 44px; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { transition: none !important; animation: none !important; }
+    }
   </style>
 </head>
-<body class="text-slate-100 font-sans antialiased min-h-screen selection:bg-blue-500/30">
-  <!-- Top Header -->
-  <header class="sticky top-0 z-30 glass border-b border-blue-900/50">
-    <div class="max-w-[1440px] mx-auto px-6 py-3.5 flex items-center justify-between gap-4">
-      <div class="flex items-center gap-3.5">
-        <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-blue-500/25 to-sky-400/15 border border-blue-500/40 flex items-center justify-center shadow-lg shadow-blue-950/60">
-          <svg viewBox="0 0 32 32" class="w-6 h-6" fill="none" xmlns="http://www.w3.org/2000/svg">
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" width="24" height="24" fill="none" xmlns="http://www.w3.org/2000/svg">
             <path d="M16 3L5 7.5V15.5C5 22.1 9.7 27.6 16 29.5C22.3 27.6 27 22.1 27 15.5V7.5L16 3Z" stroke="#38BDF8" stroke-width="2.2" fill="#0EA5E9" fill-opacity="0.16"/>
             <path d="M9.5 16C11.2 13.2 13.4 12 16 12C18.6 12 20.8 13.2 22.5 16C20.8 18.8 18.6 20 16 20C13.4 20 11.2 18.8 9.5 16Z" stroke="#60A5FA" stroke-width="1.8"/>
             <circle cx="16" cy="16" r="2.4" fill="#38BDF8"/>
           </svg>
         </div>
         <div>
-          <h1 class="text-lg font-bold tracking-tight text-white">Pantau Mini SIEM</h1>
-          <p class="text-xs text-slate-400">Security Operations, Active Response &amp; Audit Console</p>
+          <h1>Pantau Mini SIEM</h1>
+          <p>Security Operations, Active Response &amp; Audit Console</p>
         </div>
       </div>
 
-      <div class="flex items-center gap-2.5">
-        <a href="/metrics" target="_blank" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-900/90 hover:bg-blue-950/70 text-blue-200 border border-blue-900/60 transition">
-          <i data-lucide="bar-chart-3" class="w-3.5 h-3.5 text-sky-400"></i>
+      <div class="topbar-actions">
+        <div id="identity" class="identity-pill" aria-live="polite">Loading session...</div>
+        <a href="/metrics" target="_blank" rel="noopener noreferrer" class="btn btn-secondary">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 3v18h18"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/></svg>
           /metrics
         </a>
-        <button onclick="refreshAll()" class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-blue-500 hover:bg-blue-400 text-white shadow-sm shadow-blue-500/25 transition cursor-pointer">
-          <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+        <button type="button" id="btn-refresh" class="btn btn-primary">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
           Refresh
         </button>
       </div>
     </div>
   </header>
 
-  <main class="max-w-[1440px] mx-auto px-6 py-6 space-y-6">
-    <!-- KPI Grid -->
-    <section id="kpis" class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3.5"></section>
+  <main class="container">
+    <div id="error-banner" class="error-banner" role="alert">
+      <span id="error-text">Unable to reach Pantau API.</span>
+      <button type="button" id="btn-retry" class="btn btn-secondary btn-sm">Retry</button>
+    </div>
 
-    <!-- Navigation Tabs -->
-    <nav class="flex items-center gap-2 flex-wrap border-b border-blue-900/40 pb-3">
-      <button data-tab="alerts" onclick="switchTab('alerts', this)" class="tab-btn active inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold transition cursor-pointer">
-        <i data-lucide="bell-ring" class="w-3.5 h-3.5"></i>
-        Alerts
-        <span id="badge-alerts" class="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-blue-950 text-sky-300">0</span>
+    <section id="kpis" class="kpi-grid" aria-label="Security key performance indicators">
+      <div class="kpi-card"><div class="kpi-label">Loading metrics...</div><div class="kpi-value">-</div></div>
+    </section>
+
+    <nav class="tabs" role="tablist" aria-label="SOC console views">
+      <button type="button" role="tab" aria-selected="true" aria-controls="tab-alerts" data-tab="alerts" class="tab-btn active">
+        Alerts <span id="badge-alerts" class="tab-count">0</span>
       </button>
-      <button data-tab="actions" onclick="switchTab('actions', this)" class="tab-btn inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold transition cursor-pointer">
-        <i data-lucide="shield-ban" class="w-3.5 h-3.5"></i>
-        Response Approvals
-        <span id="badge-actions" class="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-amber-500/20 text-amber-300">0</span>
+      <button type="button" role="tab" aria-selected="false" aria-controls="tab-actions" data-tab="actions" class="tab-btn">
+        Response Approvals <span id="badge-actions" class="tab-count pending">0</span>
       </button>
-      <button data-tab="cases" onclick="switchTab('cases', this)" class="tab-btn inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold transition cursor-pointer">
-        <i data-lucide="briefcase" class="w-3.5 h-3.5"></i>
-        Cases &amp; SLA
-        <span id="badge-cases" class="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-blue-950 text-sky-300">0</span>
+      <button type="button" role="tab" aria-selected="false" aria-controls="tab-cases" data-tab="cases" class="tab-btn">
+        Cases &amp; SLA <span id="badge-cases" class="tab-count">0</span>
       </button>
-      <button data-tab="events" onclick="switchTab('events', this)" class="tab-btn inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold transition cursor-pointer">
-        <i data-lucide="terminal" class="w-3.5 h-3.5"></i>
+      <button type="button" role="tab" aria-selected="false" aria-controls="tab-events" data-tab="events" class="tab-btn">
         Events
       </button>
-      <button data-tab="rules" onclick="switchTab('rules', this)" class="tab-btn inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold transition cursor-pointer">
-        <i data-lucide="file-code-2" class="w-3.5 h-3.5"></i>
+      <button type="button" role="tab" aria-selected="false" aria-controls="tab-rules" data-tab="rules" class="tab-btn">
         Rules
       </button>
-      <button data-tab="audit" onclick="switchTab('audit', this)" class="tab-btn inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold transition cursor-pointer">
-        <i data-lucide="scroll-text" class="w-3.5 h-3.5"></i>
+      <button type="button" role="tab" aria-selected="false" aria-controls="tab-audit" data-tab="audit" class="tab-btn">
         Audit Log
       </button>
     </nav>
 
-    <!-- Tab Panels -->
-    <section id="tab-alerts" class="bg-slate-900/75 border border-blue-900/50 rounded-xl overflow-hidden shadow-xl shadow-black/25"></section>
-    <section id="tab-actions" class="hidden bg-slate-900/75 border border-blue-900/50 rounded-xl overflow-hidden shadow-xl shadow-black/25"></section>
-    <section id="tab-cases" class="hidden bg-slate-900/75 border border-blue-900/50 rounded-xl overflow-hidden shadow-xl shadow-black/25"></section>
+    <section id="tab-alerts" role="tabpanel" class="panel"><div class="state-box">Loading alerts...</div></section>
+    <section id="tab-actions" role="tabpanel" class="panel hidden"><div class="state-box">Loading actions...</div></section>
+    <section id="tab-cases" role="tabpanel" class="panel hidden"><div class="state-box">Loading cases...</div></section>
 
-    <section id="tab-events" class="hidden bg-slate-900/75 border border-blue-900/50 rounded-xl p-4 shadow-xl shadow-black/25 space-y-4">
-      <div class="flex flex-wrap items-center gap-2.5">
-        <div class="relative flex-1 min-w-[240px]">
-          <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3 top-2.5"></i>
-          <input id="ev-q" placeholder="Filter message, username or IP..." class="w-full pl-9 pr-3 py-2 rounded-lg bg-slate-950 border border-blue-900/60 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-blue-500" />
-        </div>
-        <select id="ev-src" class="px-3 py-2 rounded-lg bg-slate-950 border border-blue-900/60 text-xs text-slate-200 focus:outline-none focus:border-blue-500">
-          <option value="">All sources</option>
-          <option value="linux">linux</option>
-          <option value="mikrotik">mikrotik</option>
-          <option value="cisco">cisco</option>
-          <option value="web">web</option>
-        </select>
-        <button onclick="loadEvents()" class="px-4 py-2 rounded-lg bg-blue-500 hover:bg-blue-400 text-white text-xs font-semibold transition cursor-pointer">
-          Search
-        </button>
+    <section id="tab-events" role="tabpanel" class="panel hidden">
+      <div class="panel-pad">
+        <form id="events-form" class="search-bar">
+          <label for="ev-q" class="sr-only">Filter events by message, username, or IP</label>
+          <input id="ev-q" type="search" class="search-input" placeholder="Filter message, username or IP..." />
+          <label for="ev-src" class="sr-only">Filter by log source</label>
+          <select id="ev-src" class="select-input">
+            <option value="">All sources</option>
+            <option value="linux">linux</option>
+            <option value="mikrotik">mikrotik</option>
+            <option value="cisco">cisco</option>
+            <option value="web">web</option>
+          </select>
+          <button type="submit" class="btn btn-primary">Search</button>
+        </form>
+        <div id="events-table" class="table-wrap"><div class="state-box">Loading events...</div></div>
       </div>
-      <div id="events-table" class="overflow-x-auto"></div>
     </section>
 
-    <section id="tab-rules" class="hidden bg-slate-900/75 border border-blue-900/50 rounded-xl overflow-hidden shadow-xl shadow-black/25"></section>
-    <section id="tab-audit" class="hidden bg-slate-900/75 border border-blue-900/50 rounded-xl overflow-hidden shadow-xl shadow-black/25"></section>
+    <section id="tab-rules" role="tabpanel" class="panel hidden"><div class="state-box">Loading rules...</div></section>
+    <section id="tab-audit" role="tabpanel" class="panel hidden"><div class="state-box">Loading audit log...</div></section>
   </main>
 
-  <!-- Toast Notification -->
-  <div id="toast" class="fixed bottom-5 right-5 z-50 hidden items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 border border-blue-500/50 text-xs font-medium text-sky-200 shadow-2xl"></div>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script>
-    const esc = (s) => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+    const ESC_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+    const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ESC_MAP[c]);
 
-    const SEV_STYLES = {
-      critical: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
-      high:     'bg-orange-500/15 text-orange-300 border-orange-500/30',
-      medium:   'bg-amber-500/15 text-amber-300 border-amber-500/30',
-      low:      'bg-blue-500/15 text-blue-300 border-blue-500/30',
+    const state = {
+      actor: 'operator',
+      role: 'admin',
+      authEnabled: false,
+      activeTab: 'alerts',
     };
 
-    const STATUS_STYLES = {
-      pending_approval:     'bg-amber-500/15 text-amber-300 border-amber-500/30',
-      executed:             'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
-      rejected:             'bg-slate-700/50 text-slate-300 border-slate-600/50',
-      blocked_by_guardrail: 'bg-blue-500/15 text-sky-300 border-blue-500/30',
-      failed:               'bg-rose-500/15 text-rose-300 border-rose-500/30',
-      new:                  'bg-rose-500/15 text-rose-300 border-rose-500/30',
-      triaged:              'bg-amber-500/15 text-amber-300 border-amber-500/30',
-      in_progress:          'bg-blue-500/15 text-sky-300 border-blue-500/30',
-      contained:            'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
-      resolved:             'bg-cyan-500/15 text-cyan-300 border-cyan-500/30',
-      closed:               'bg-slate-700/50 text-slate-300 border-slate-600/50',
-      false_positive:       'bg-slate-700/50 text-slate-400 border-slate-600/50',
+    const VALID_SEVS = new Set(['critical', 'high', 'medium', 'low']);
+    const VALID_STATUSES = new Set([
+      'pending_approval', 'executed', 'rejected', 'blocked_by_guardrail', 'failed',
+      'new', 'triaged', 'in_progress', 'contained', 'resolved', 'closed', 'false_positive'
+    ]);
+
+    const sevBadge = (s) => {
+      const cls = VALID_SEVS.has(s) ? `sev-${s}` : 'sev-low';
+      return `<span class="badge ${cls}">${esc(String(s || 'low').toUpperCase())}</span>`;
     };
 
-    const sevBadge = (s) => `<span class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold uppercase border ${SEV_STYLES[s] || SEV_STYLES.low}">${esc(s)}</span>`;
-    const statusBadge = (s) => `<span class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold border ${STATUS_STYLES[s] || 'bg-slate-800 text-slate-300 border-slate-700'}">${esc(s)}</span>`;
+    const statusBadge = (s) => {
+      const cls = VALID_STATUSES.has(s) ? `st-${s}` : 'st-closed';
+      return `<span class="badge ${cls}">${esc(s)}</span>`;
+    };
 
     const riskBar = (score) => {
-      const color = score >= 90 ? 'bg-rose-500' : score >= 70 ? 'bg-orange-500' : score >= 50 ? 'bg-amber-400' : 'bg-blue-400';
-      return `<div class="flex items-center gap-2 min-w-[92px]">
-        <div class="w-14 h-1.5 rounded-full bg-slate-800 overflow-hidden"><div class="h-full ${color}" style="width:${Math.min(100, score)}%"></div></div>
-        <span class="text-xs font-semibold text-slate-200">${score}</span>
-      </div>`;
+      const n = Math.max(0, Math.min(100, Number(score) || 0));
+      const cls = n >= 90 ? 'risk-crit' : n >= 70 ? 'risk-high' : n >= 50 ? 'risk-med' : 'risk-low';
+      return `<div class="risk-wrap"><div class="risk-track"><div class="risk-fill ${cls}" style="width:${n}%"></div></div><span class="cell-strong">${n}</span></div>`;
     };
 
-    const mitreChips = (m) => !m ? '-' : m.split(',').map(t => `<span class="inline-block px-1.5 py-0.5 mr-1 rounded bg-blue-950/80 border border-blue-800/70 text-[11px] font-medium text-sky-300">${esc(t.trim())}</span>`).join('');
+    const mitreChips = (m) => {
+      if (!m) return '<span class="cell-muted">-</span>';
+      return String(m).split(',').filter(Boolean).map((t) => `<span class="chip">${esc(t.trim())}</span>`).join('');
+    };
+
     const shortTs = (ts) => esc(String(ts || '').replace('T', ' ').slice(0, 19)) + 'Z';
+
+    async function apiJson(url, options) {
+      const res = await fetch(url, options);
+      let data = null;
+      try { data = await res.json(); } catch (_) {}
+      if (!res.ok) {
+        const msg = (data && data.error) ? data.error : `HTTP ${res.status}`;
+        throw new Error(msg);
+      }
+      return data;
+    }
+
+    function showError(msg) {
+      const banner = document.getElementById('error-banner');
+      document.getElementById('error-text').textContent = msg;
+      banner.classList.add('visible');
+    }
+
+    function clearError() {
+      document.getElementById('error-banner').classList.remove('visible');
+    }
 
     function showToast(msg) {
       const t = document.getElementById('toast');
       t.textContent = msg;
-      t.classList.remove('hidden');
-      t.classList.add('flex');
+      t.classList.add('visible');
       clearTimeout(window._toastTimer);
-      window._toastTimer = setTimeout(() => { t.classList.add('hidden'); t.classList.remove('flex'); }, 3200);
+      window._toastTimer = setTimeout(() => t.classList.remove('visible'), 3200);
     }
 
-    function applyTabStyles() {
-      document.querySelectorAll('.tab-btn').forEach(b => {
-        if (b.classList.contains('active')) {
-          b.className = 'tab-btn active inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold bg-blue-500/20 text-sky-300 border border-blue-500/50 transition cursor-pointer';
-        } else {
-          b.className = 'tab-btn inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold bg-slate-900/70 text-slate-400 hover:text-blue-200 border border-blue-950 hover:border-blue-800 transition cursor-pointer';
-        }
+    function switchTab(name) {
+      state.activeTab = name;
+      document.querySelectorAll('.tab-btn').forEach((btn) => {
+        const active = btn.dataset.tab === name;
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-selected', active ? 'true' : 'false');
       });
-    }
-
-    function switchTab(name, btn) {
-      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
-      btn.classList.add('active');
-      applyTabStyles();
-      ['alerts','actions','cases','events','rules','audit'].forEach(t => {
+      ['alerts', 'actions', 'cases', 'events', 'rules', 'audit'].forEach((t) => {
         document.getElementById('tab-' + t).classList.toggle('hidden', t !== name);
       });
     }
 
+    async function loadMe() {
+      const me = await apiJson('/api/v1/me');
+      state.actor = me.actor || 'operator';
+      state.role = me.role || 'admin';
+      state.authEnabled = Boolean(me.auth_enabled);
+      const idEl = document.getElementById('identity');
+      const roleLabel = state.authEnabled ? state.role : 'local';
+      idEl.innerHTML = `<span>${esc(state.actor)}</span><span class="identity-role">${esc(roleLabel)}</span>`;
+    }
+
     async function loadReport() {
-      const r = await (await fetch('/api/v1/report/summary')).json();
+      const r = await apiJson('/api/v1/report/summary');
       document.getElementById('badge-alerts').textContent = r.total_alerts;
       document.getElementById('badge-actions').textContent = r.pending_actions;
       document.getElementById('badge-cases').textContent = r.open_cases;
 
       const cards = [
-        ['Total Events',      r.total_events,      'activity',        'text-blue-400',    'border-blue-500/30'],
-        ['Total Alerts',      r.total_alerts,      'bell-ring',       'text-sky-400',     'border-sky-500/30'],
-        ['Open Cases',        r.open_cases,        'briefcase',       'text-cyan-400',    'border-cyan-500/30'],
-        ['SLA Overdue',       r.overdue_sla_cases, 'clock-alert',     r.overdue_sla_cases > 0 ? 'text-rose-400' : 'text-blue-400', r.overdue_sla_cases > 0 ? 'border-rose-500/40' : 'border-blue-500/30'],
-        ['Pending Approvals', r.pending_actions,   'shield-question', 'text-amber-400',   'border-blue-500/30'],
-        ['Executed Blocks',   r.executed_blocks,   'shield-check',    'text-sky-300',     'border-blue-500/30'],
+        ['Total Events',      r.total_events,      false],
+        ['Total Alerts',      r.total_alerts,      false],
+        ['Open Cases',        r.open_cases,        false],
+        ['SLA Overdue',       r.overdue_sla_cases, r.overdue_sla_cases > 0],
+        ['Pending Approvals', r.pending_actions,   false],
+        ['Executed Blocks',   r.executed_blocks,   false],
       ];
 
-      document.getElementById('kpis').innerHTML = cards.map(([label, val, icon, color, border]) => `
-        <div class="bg-gradient-to-b from-slate-900/90 to-blue-950/30 border ${border} rounded-xl p-4 shadow-lg shadow-black/25 hover:border-blue-400/60 transition">
-          <div class="flex items-center justify-between">
-            <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">${label}</span>
-            <i data-lucide="${icon}" class="w-4 h-4 ${color}"></i>
-          </div>
-          <div class="mt-2 text-2xl font-bold text-white">${val}</div>
+      document.getElementById('kpis').innerHTML = cards.map(([label, val, warn]) => `
+        <div class="kpi-card ${warn ? 'alert-overdue' : ''}">
+          <div class="kpi-head"><span class="kpi-label">${esc(label)}</span></div>
+          <div class="kpi-value">${esc(val)}</div>
         </div>
       `).join('');
     }
 
     async function loadAlerts() {
-      const { alerts } = await (await fetch('/api/v1/alerts?limit=50')).json();
+      const { alerts } = await apiJson('/api/v1/alerts?limit=50');
       const el = document.getElementById('tab-alerts');
-      if (!alerts.length) { el.innerHTML = '<div class="p-10 text-center text-sm text-slate-400">No alerts yet.</div>'; return; }
-      el.innerHTML = `<div class="overflow-x-auto"><table class="w-full text-left border-collapse text-xs">
-        <thead class="bg-blue-950/50 text-[11px] uppercase tracking-wider text-blue-200/80 border-b border-blue-900/50">
-          <tr><th class="px-4 py-3">ID</th><th class="px-4 py-3">Severity</th><th class="px-4 py-3">Risk</th><th class="px-4 py-3">Rule</th><th class="px-4 py-3">Entity / Group</th><th class="px-4 py-3">MITRE</th><th class="px-4 py-3">Hits</th><th class="px-4 py-3 text-right">Action</th></tr>
-        </thead><tbody class="divide-y divide-blue-950/80">` +
-        alerts.map(a => `<tr class="hover:bg-blue-950/40 transition">
-          <td class="px-4 py-3 font-medium text-slate-400">#${a.id}</td>
-          <td class="px-4 py-3">${sevBadge(a.severity)}</td>
-          <td class="px-4 py-3">${riskBar(a.risk_score)}</td>
-          <td class="px-4 py-3"><span class="font-semibold text-white">${esc(a.rule_id)}</span> <span class="text-slate-300">${esc(a.rule_name)}</span></td>
-          <td class="px-4 py-3 text-[11px] text-sky-200/90">${esc(a.group_key)}</td>
-          <td class="px-4 py-3">${mitreChips(a.mitre)}</td>
-          <td class="px-4 py-3 font-semibold text-slate-200">${a.event_count}</td>
-          <td class="px-4 py-3 text-right">
-            <button onclick="openCaseFromAlert(${a.id}, '${esc(a.rule_id)}: ${esc(a.rule_name)}', '${esc(a.severity)}')" class="px-2.5 py-1 rounded-md bg-blue-500/15 hover:bg-blue-500/30 text-sky-300 border border-blue-500/40 text-[11px] font-semibold transition cursor-pointer">
-              + Case
-            </button>
+      if (!alerts.length) {
+        el.innerHTML = '<div class="state-box">No alerts triggered yet.</div>';
+        return;
+      }
+      el.innerHTML = `<div class="table-wrap"><table>
+        <thead>
+          <tr><th>ID</th><th>Severity</th><th>Risk</th><th>Rule</th><th>Entity / Group</th><th>MITRE</th><th>Hits</th><th class="text-right">Action</th></tr>
+        </thead><tbody>` +
+        alerts.map((a) => `<tr>
+          <td class="cell-muted">#${Number(a.id)}</td>
+          <td>${sevBadge(a.severity)}</td>
+          <td>${riskBar(a.risk_score)}</td>
+          <td><span class="cell-strong">${esc(a.rule_id)}</span> ${esc(a.rule_name)}</td>
+          <td class="mono cell-sky">${esc(a.group_key)}</td>
+          <td>${mitreChips(a.mitre)}</td>
+          <td class="cell-strong">${Number(a.event_count)}</td>
+          <td class="text-right nowrap">
+            <button type="button" class="btn btn-approve btn-sm"
+              data-action="open-case"
+              data-alert-id="${Number(a.id)}"
+              data-title="${esc(a.rule_id + ': ' + a.rule_name)}"
+              data-severity="${esc(a.severity)}">+ Case</button>
           </td>
         </tr>`).join('') + `</tbody></table></div>`;
-    }
-
-    async function openCaseFromAlert(alertId, title, severity) {
-      await fetch('/api/v1/cases', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title, severity, alert_id: alertId })
-      });
-      showToast('Incident case created from alert #' + alertId);
-      refreshAll();
     }
 
     async function loadActions() {
-      const { actions } = await (await fetch('/api/v1/actions?limit=50')).json();
+      const { actions } = await apiJson('/api/v1/actions?limit=50');
       const el = document.getElementById('tab-actions');
-      if (!actions.length) { el.innerHTML = '<div class="p-10 text-center text-sm text-slate-400">No active response actions queued.</div>'; return; }
-      el.innerHTML = `<div class="overflow-x-auto"><table class="w-full text-left border-collapse text-xs">
-        <thead class="bg-blue-950/50 text-[11px] uppercase tracking-wider text-blue-200/80 border-b border-blue-900/50">
-          <tr><th class="px-4 py-3">ID</th><th class="px-4 py-3">Target IP</th><th class="px-4 py-3">Target Router</th><th class="px-4 py-3">TTL</th><th class="px-4 py-3">Status</th><th class="px-4 py-3">Context / Result</th><th class="px-4 py-3 text-right">Decision</th></tr>
-        </thead><tbody class="divide-y divide-blue-950/80">` +
-        actions.map(a => `<tr class="hover:bg-blue-950/40 transition">
-          <td class="px-4 py-3 font-medium text-slate-400">#${a.id}</td>
-          <td class="px-4 py-3 font-semibold text-sky-300">${esc(a.target_ip)}</td>
-          <td class="px-4 py-3 text-slate-300">${esc(a.target_device)}</td>
-          <td class="px-4 py-3 text-slate-300">${Math.round(a.ttl_secs / 3600)}h</td>
-          <td class="px-4 py-3">${statusBadge(a.status)}</td>
-          <td class="px-4 py-3 text-slate-300 max-w-md truncate" title="${esc(a.reason)}">${esc(a.reason)}</td>
-          <td class="px-4 py-3 text-right whitespace-nowrap">${a.status === 'pending_approval'
-            ? `<button onclick="decideAction(${a.id}, 'approve')" class="px-2.5 py-1 mr-1 rounded-md bg-blue-500/20 hover:bg-blue-500/35 text-sky-200 border border-blue-500/50 text-[11px] font-semibold transition cursor-pointer">Approve</button>
-               <button onclick="decideAction(${a.id}, 'reject')" class="px-2.5 py-1 rounded-md bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 border border-rose-500/40 text-[11px] font-semibold transition cursor-pointer">Reject</button>`
-            : `<span class="text-[11px] text-slate-400">${esc(a.decided_by || '-')}</span>`}</td>
+      if (!actions.length) {
+        el.innerHTML = '<div class="state-box">No active response actions queued.</div>';
+        return;
+      }
+      const canApprove = state.role === 'admin';
+      el.innerHTML = `<div class="table-wrap"><table>
+        <thead>
+          <tr><th>ID</th><th>Target IP</th><th>Target Router</th><th>TTL</th><th>Status</th><th>Context / Result</th><th class="text-right">Decision</th></tr>
+        </thead><tbody>` +
+        actions.map((a) => `<tr>
+          <td class="cell-muted">#${Number(a.id)}</td>
+          <td class="mono cell-sky">${esc(a.target_ip)}</td>
+          <td>${esc(a.target_device)}</td>
+          <td class="nowrap">${Math.round(Number(a.ttl_secs) / 3600)}h</td>
+          <td>${statusBadge(a.status)}</td>
+          <td class="truncate" title="${esc(a.reason)}">${esc(a.reason)}</td>
+          <td class="text-right nowrap">${a.status === 'pending_approval'
+            ? (canApprove
+                ? `<button type="button" class="btn btn-approve btn-sm" data-action="decide" data-id="${Number(a.id)}" data-verb="approve">Approve</button>
+                   <button type="button" class="btn btn-reject btn-sm" data-action="decide" data-id="${Number(a.id)}" data-verb="reject">Reject</button>`
+                : `<span class="cell-muted">Admin / L2 required</span>`)
+            : `<span class="cell-muted">${esc(a.decided_by || '-')}</span>`}</td>
         </tr>`).join('') + `</tbody></table></div>`;
-    }
-
-    async function decideAction(id, verb) {
-      await fetch(`/api/v1/actions/${id}/${verb}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ actor: 'dashboard-operator' })
-      });
-      showToast(`Action #${id} ${verb === 'approve' ? 'approved & executed' : 'rejected'}`);
-      refreshAll();
     }
 
     async function loadCases() {
-      const { cases } = await (await fetch('/api/v1/cases?limit=50')).json();
+      const { cases } = await apiJson('/api/v1/cases?limit=50');
       const el = document.getElementById('tab-cases');
-      if (!cases.length) { el.innerHTML = '<div class="p-10 text-center text-sm text-slate-400">No incident cases created yet.</div>'; return; }
-      el.innerHTML = `<div class="overflow-x-auto"><table class="w-full text-left border-collapse text-xs">
-        <thead class="bg-blue-950/50 text-[11px] uppercase tracking-wider text-blue-200/80 border-b border-blue-900/50">
-          <tr><th class="px-4 py-3">ID</th><th class="px-4 py-3">Severity</th><th class="px-4 py-3">Incident Title</th><th class="px-4 py-3">Status</th><th class="px-4 py-3">SLA Ack Due</th><th class="px-4 py-3 text-right">Workflow</th></tr>
-        </thead><tbody class="divide-y divide-blue-950/80">` +
-        cases.map(c => `<tr class="hover:bg-blue-950/40 transition">
-          <td class="px-4 py-3 font-medium text-slate-400">#${c.id}</td>
-          <td class="px-4 py-3">${sevBadge(c.severity)}</td>
-          <td class="px-4 py-3 font-medium text-white">${esc(c.title)}</td>
-          <td class="px-4 py-3">${statusBadge(c.status)}</td>
-          <td class="px-4 py-3 text-[11px] text-slate-300">${shortTs(c.sla_ack_due)}</td>
-          <td class="px-4 py-3 text-right">
-            <select onchange="updateCaseStatus(${c.id}, this.value)" class="px-2.5 py-1 rounded-md bg-slate-950 border border-blue-900/70 text-xs text-slate-200 focus:outline-none focus:border-blue-500">
-              ${['new','triaged','in_progress','contained','resolved','closed','false_positive']
-                .map(s => `<option value="${s}" ${c.status === s ? 'selected' : ''}>${s}</option>`).join('')}
+      if (!cases.length) {
+        el.innerHTML = '<div class="state-box">No incident cases created yet.</div>';
+        return;
+      }
+      const statuses = ['new', 'triaged', 'in_progress', 'contained', 'resolved', 'closed', 'false_positive'];
+      el.innerHTML = `<div class="table-wrap"><table>
+        <thead>
+          <tr><th>ID</th><th>Severity</th><th>Incident Title</th><th>Status</th><th>SLA Ack Due</th><th class="text-right">Workflow</th></tr>
+        </thead><tbody>` +
+        cases.map((c) => `<tr>
+          <td class="cell-muted">#${Number(c.id)}</td>
+          <td>${sevBadge(c.severity)}</td>
+          <td class="cell-strong">${esc(c.title)}</td>
+          <td>${statusBadge(c.status)}</td>
+          <td class="mono">${shortTs(c.sla_ack_due)}</td>
+          <td class="text-right">
+            <select aria-label="Status for case #${Number(c.id)}" class="select-input select-compact" data-case-id="${Number(c.id)}">
+              ${statuses.map((s) => `<option value="${s}" ${c.status === s ? 'selected' : ''}>${s}</option>`).join('')}
             </select>
           </td>
         </tr>`).join('') + `</tbody></table></div>`;
-    }
-
-    async function updateCaseStatus(id, status) {
-      await fetch(`/api/v1/cases/${id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status })
-      });
-      showToast(`Case #${id} updated to ${status}`);
-      refreshAll();
     }
 
     async function loadEvents() {
@@ -326,61 +832,148 @@
       const params = new URLSearchParams({ limit: '50' });
       if (q) params.set('contains', q);
       if (src) params.set('source', src);
-      const { events } = await (await fetch('/api/v1/events?' + params)).json();
+      const { events } = await apiJson('/api/v1/events?' + params);
       const el = document.getElementById('events-table');
-      if (!events.length) { el.innerHTML = '<div class="p-8 text-center text-sm text-slate-400">No matching events.</div>'; return; }
-      el.innerHTML = `<table class="w-full text-left border-collapse text-xs">
-        <thead class="bg-blue-950/50 text-[11px] uppercase tracking-wider text-blue-200/80 border-b border-blue-900/50">
-          <tr><th class="px-3 py-2.5">ID</th><th class="px-3 py-2.5">Timestamp</th><th class="px-3 py-2.5">Source</th><th class="px-3 py-2.5">Category</th><th class="px-3 py-2.5">Src IP</th><th class="px-3 py-2.5">Message</th></tr>
-        </thead><tbody class="divide-y divide-blue-950/80">` +
-        events.map(e => `<tr class="hover:bg-blue-950/40">
-          <td class="px-3 py-2.5 text-slate-400">#${e.id}</td>
-          <td class="px-3 py-2.5 text-[11px] text-slate-400">${shortTs(e.timestamp)}</td>
-          <td class="px-3 py-2.5"><span class="px-2 py-0.5 rounded bg-blue-950/80 border border-blue-800/70 text-[11px] font-medium text-sky-300">${esc(e.source_type)}</span></td>
-          <td class="px-3 py-2.5 text-slate-300">${esc(e.category)}</td>
-          <td class="px-3 py-2.5 font-medium text-sky-300">${esc(e.src_ip || '-')}</td>
-          <td class="px-3 py-2.5 text-[11px] text-slate-300 max-w-xl truncate" title="${esc(e.message)}">${esc(e.message)}</td>
+      if (!events.length) {
+        el.innerHTML = '<div class="state-box">No matching events found.</div>';
+        return;
+      }
+      el.innerHTML = `<table>
+        <thead>
+          <tr><th>ID</th><th>Timestamp</th><th>Source</th><th>Category</th><th>Src IP</th><th>Message</th></tr>
+        </thead><tbody>` +
+        events.map((e) => `<tr>
+          <td class="cell-muted">#${Number(e.id)}</td>
+          <td class="mono cell-muted nowrap">${shortTs(e.timestamp)}</td>
+          <td><span class="chip">${esc(e.source_type)}</span></td>
+          <td>${esc(e.category)}</td>
+          <td class="mono cell-sky">${esc(e.src_ip || '-')}</td>
+          <td class="mono truncate" title="${esc(e.message)}">${esc(e.message)}</td>
         </tr>`).join('') + `</tbody></table>`;
     }
 
     async function loadRules() {
-      const { rules } = await (await fetch('/api/v1/rules')).json();
-      document.getElementById('tab-rules').innerHTML = `<div class="overflow-x-auto"><table class="w-full text-left border-collapse text-xs">
-        <thead class="bg-blue-950/50 text-[11px] uppercase tracking-wider text-blue-200/80 border-b border-blue-900/50">
-          <tr><th class="px-4 py-3">ID</th><th class="px-4 py-3">Severity</th><th class="px-4 py-3">Type</th><th class="px-4 py-3">MITRE</th><th class="px-4 py-3">Rule Name</th></tr>
-        </thead><tbody class="divide-y divide-blue-950/80">` +
-        rules.map(r => `<tr class="hover:bg-blue-950/40">
-          <td class="px-4 py-3 font-semibold text-white">${esc(r.id)}</td>
-          <td class="px-4 py-3">${sevBadge(r.severity)}</td>
-          <td class="px-4 py-3"><span class="px-2 py-0.5 rounded bg-blue-950/80 border border-blue-800/70 text-[11px] text-sky-200">${esc(r.rule_type)}</span></td>
-          <td class="px-4 py-3">${mitreChips(r.mitre.join(','))}</td>
-          <td class="px-4 py-3 text-slate-200">${esc(r.name)}</td>
+      const { rules } = await apiJson('/api/v1/rules');
+      document.getElementById('tab-rules').innerHTML = `<div class="table-wrap"><table>
+        <thead>
+          <tr><th>ID</th><th>Severity</th><th>Type</th><th>MITRE</th><th>Rule Name</th></tr>
+        </thead><tbody>` +
+        rules.map((r) => `<tr>
+          <td class="cell-strong">${esc(r.id)}</td>
+          <td>${sevBadge(r.severity)}</td>
+          <td><span class="chip">${esc(r.rule_type)}</span></td>
+          <td>${mitreChips((r.mitre || []).join(','))}</td>
+          <td>${esc(r.name)}</td>
         </tr>`).join('') + `</tbody></table></div>`;
     }
 
     async function loadAudit() {
-      const { audit } = await (await fetch('/api/v1/audit?limit=50')).json();
+      const { audit } = await apiJson('/api/v1/audit?limit=50');
       const el = document.getElementById('tab-audit');
-      if (!audit.length) { el.innerHTML = '<div class="p-10 text-center text-sm text-slate-400">No audit records yet.</div>'; return; }
-      el.innerHTML = `<div class="overflow-x-auto"><table class="w-full text-left border-collapse text-xs">
-        <thead class="bg-blue-950/50 text-[11px] uppercase tracking-wider text-blue-200/80 border-b border-blue-900/50">
-          <tr><th class="px-4 py-3">ID</th><th class="px-4 py-3">Timestamp</th><th class="px-4 py-3">Actor</th><th class="px-4 py-3">Action</th><th class="px-4 py-3">Target</th><th class="px-4 py-3">Details</th></tr>
-        </thead><tbody class="divide-y divide-blue-950/80">` +
-        audit.map(a => `<tr class="hover:bg-blue-950/40">
-          <td class="px-4 py-3 text-slate-400">#${a.id}</td>
-          <td class="px-4 py-3 text-[11px] text-slate-400">${shortTs(a.created_at)}</td>
-          <td class="px-4 py-3 font-medium text-sky-300">${esc(a.actor)}</td>
-          <td class="px-4 py-3"><span class="px-2 py-0.5 rounded bg-blue-950/80 border border-blue-800/70 text-[11px] font-medium text-blue-200">${esc(a.action)}</span></td>
-          <td class="px-4 py-3 text-slate-300">${esc(a.target)}</td>
-          <td class="px-4 py-3 text-slate-300">${esc(a.details)}</td>
+      if (!audit.length) {
+        el.innerHTML = '<div class="state-box">No audit records yet.</div>';
+        return;
+      }
+      el.innerHTML = `<div class="table-wrap"><table>
+        <thead>
+          <tr><th>ID</th><th>Timestamp</th><th>Actor</th><th>Action</th><th>Target</th><th>Details</th></tr>
+        </thead><tbody>` +
+        audit.map((a) => `<tr>
+          <td class="cell-muted">#${Number(a.id)}</td>
+          <td class="mono cell-muted nowrap">${shortTs(a.created_at)}</td>
+          <td class="cell-sky">${esc(a.actor)}</td>
+          <td><span class="chip">${esc(a.action)}</span></td>
+          <td class="mono">${esc(a.target)}</td>
+          <td>${esc(a.details)}</td>
         </tr>`).join('') + `</tbody></table></div>`;
     }
 
     async function refreshAll() {
-      applyTabStyles();
-      await Promise.all([loadReport(), loadAlerts(), loadActions(), loadCases(), loadEvents(), loadRules(), loadAudit()]);
-      if (window.lucide) lucide.createIcons();
+      clearError();
+      try {
+        await loadMe();
+        await Promise.all([
+          loadReport(),
+          loadAlerts(),
+          loadActions(),
+          loadCases(),
+          loadEvents(),
+          loadRules(),
+          loadAudit(),
+        ]);
+      } catch (err) {
+        showError('Failed to load SOC data: ' + err.message);
+      }
     }
+
+    // Delegated event listeners (no inline JS handlers).
+    document.getElementById('btn-refresh').addEventListener('click', refreshAll);
+    document.getElementById('btn-retry').addEventListener('click', refreshAll);
+
+    document.querySelectorAll('.tab-btn').forEach((btn) => {
+      btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+    });
+
+    document.getElementById('events-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      loadEvents().catch((err) => showError('Event search failed: ' + err.message));
+    });
+
+    document.addEventListener('click', async (e) => {
+      const btn = e.target.closest('button[data-action]');
+      if (!btn) return;
+      const action = btn.dataset.action;
+
+      if (action === 'open-case') {
+        const alertId = Number(btn.dataset.alertId);
+        const title = btn.dataset.title || ('Alert #' + alertId);
+        const severity = btn.dataset.severity || 'medium';
+        try {
+          await apiJson('/api/v1/cases', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ title, severity, alert_id: alertId }),
+          });
+          showToast('Incident case created from alert #' + alertId);
+          refreshAll();
+        } catch (err) {
+          showError('Could not create case: ' + err.message);
+        }
+      } else if (action === 'decide') {
+        const id = Number(btn.dataset.id);
+        const verb = btn.dataset.verb;
+        if (verb !== 'approve' && verb !== 'reject') return;
+        try {
+          await apiJson(`/api/v1/actions/${id}/${verb}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({}),
+          });
+          showToast(`Action #${id} ${verb === 'approve' ? 'approved and executed' : 'rejected'}`);
+          refreshAll();
+        } catch (err) {
+          showError(`Action #${id} failed: ` + err.message);
+        }
+      }
+    });
+
+    document.addEventListener('change', async (e) => {
+      const sel = e.target.closest('select[data-case-id]');
+      if (!sel) return;
+      const id = Number(sel.dataset.caseId);
+      const status = sel.value;
+      try {
+        await apiJson(`/api/v1/cases/${id}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ status }),
+        });
+        showToast(`Case #${id} updated to ${status}`);
+        refreshAll();
+      } catch (err) {
+        showError(`Could not update case #${id}: ` + err.message);
+      }
+    });
 
     refreshAll();
   </script>

@@ -5,7 +5,19 @@ services:
     ports:
       - "1514:1514/udp"
       - "1514:1514/tcp"
-      - "8080:8080/tcp"
+      # Bound to localhost by default. Set PANTAU_API_USER/PANTAU_API_PASS or
+      # PANTAU_API_TOKEN before publishing to 0.0.0.0:8080 on a management LAN.
+      - "127.0.0.1:8080:8080/tcp"
+    environment:
+      PANTAU_DEFAULT_TIMEZONE: "${PANTAU_DEFAULT_TIMEZONE:-+00:00}"
+      PANTAU_API_USER: "${PANTAU_API_USER:-}"
+      PANTAU_API_PASS: "${PANTAU_API_PASS:-}"
+      PANTAU_API_TOKEN: "${PANTAU_API_TOKEN:-}"
+      PANTAU_API_ANALYST_USER: "${PANTAU_API_ANALYST_USER:-}"
+      PANTAU_API_ANALYST_PASS: "${PANTAU_API_ANALYST_PASS:-}"
+      PANTAU_API_ANALYST_TOKEN: "${PANTAU_API_ANALYST_TOKEN:-}"
+      PANTAU_TELEGRAM_TOKEN: "${PANTAU_TELEGRAM_TOKEN:-}"
+      PANTAU_TELEGRAM_CHAT_ID: "${PANTAU_TELEGRAM_CHAT_ID:-}"
     volumes:
       - pantau-data:/app/data
       - ./rules:/app/rules:ro
